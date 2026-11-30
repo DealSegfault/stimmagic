@@ -318,4 +318,4 @@ async def get_llms_txt(request: Request) -> PlainTextResponse:
         llm_providers=llm_providers,
         tools=tools,
     )
-    return PlainTextResponse(body, media_type="text/markdown; charset=utf-8")
+    return PlainTextResponse(body, media_type="text/markdown")
