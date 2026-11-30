@@ -140,6 +140,7 @@ from routes import (
     generation,
     image_stack,
     keywords,
+    llms_txt,
     markers,
     media,
     media_files,
@@ -238,6 +239,7 @@ app.include_router(feedback.router)
 app.include_router(flags.router)
 app.include_router(tunnel.router)
 app.include_router(gateway.router)
+app.include_router(llms_txt.router)
 
 log.info(f"TIMING: routers included at {time.time() - _startup_time:.2f}s")
 

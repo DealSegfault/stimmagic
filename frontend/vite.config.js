@@ -60,6 +60,28 @@ const distributionAliases = [
   }
 ]
 
+const proxyConfig = {
+  '/api': {
+    target: `http://127.0.0.1:${backendPort}`,
+    changeOrigin: true
+  },
+  '/ws': {
+    target: `ws://127.0.0.1:${backendPort}`,
+    ws: true,
+    changeOrigin: true
+  },
+  '/llms.txt': {
+    target: `http://127.0.0.1:${backendPort}`,
+    changeOrigin: false,
+    xfwd: true
+  },
+  '/openapi.json': {
+    target: `http://127.0.0.1:${backendPort}`,
+    changeOrigin: false,
+    xfwd: true
+  }
+}
+
 export default defineConfig(() => ({
   plugins: [vue()],
   define: {
@@ -77,16 +99,9 @@ export default defineConfig(() => ({
       usePolling: true,
       interval: 300
     },
-    proxy: {
-      '/api': {
-        target: `http://127.0.0.1:${backendPort}`,
-        changeOrigin: true
-      },
-      '/ws': {
-        target: `ws://127.0.0.1:${backendPort}`,
-        ws: true,
-        changeOrigin: true
-      }
-    }
+    proxy: proxyConfig
+  },
+  preview: {
+    proxy: proxyConfig
   }
 }))

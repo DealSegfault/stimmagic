@@ -30,6 +30,8 @@ _pin_verification_cache: dict[tuple[str, str, str], bool] = {}
 # Note: These are checked with startswith(), except for exact matches like "/"
 PROFILE_EXEMPT_EXACT = [
     "/",               # Root health check (exact match)
+    "/llms.txt",       # Agent onboarding documentation
+    "/api/llms.txt",   # Agent onboarding documentation (API alias)
 ]
 PROFILE_EXEMPT_PREFIXES = [
     "/api/profiles",   # Profile listing and management
