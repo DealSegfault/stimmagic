@@ -135,7 +135,8 @@ ALLOWED_MODULES_PROMPT_DESCRIPTION = (
     "statistics, string, struct, textwrap, urllib / urllib.parse / "
     "urllib.request, aiohttp. "
     "tqdm is also importable (sandbox-patched for progress display). "
-    "For video/audio processing (concat, trim, remux, probe) use "
+    "For audio clips up to 15s use `await stimma.split_audio(...)` (see sdk_help('split_audio')). "
+    "For other video/audio processing (concat, trim, remux, probe) use "
     "`await stimma.ffmpeg(...)` / `await stimma.ffprobe(...)` — workspace-jailed, "
     "no subprocess import needed."
 )
@@ -1103,6 +1104,68 @@ class StimmaSDK:
             return out_path
 
         return img
+
+    async def split_audio(self, source: str | Path | int, *, max_seconds: float = 15) -> list[ToolResult]:
+        """Split a workspace file or library media ID into ordered WAV chunks."""
+        if type(max_seconds) not in (int, float) or not 1 <= max_seconds <= 15:
+            raise ValueError("max_seconds must be between 1 and 15")
+
+        import shutil
+        import tempfile
+
+        output_dir = Path(tempfile.mkdtemp(prefix="audio-", dir=self.workspace_dir))
+        media_id = source if type(source) is int else None
+        try:
+            if media_id is not None:
+                raw = await get_media_for_workspace(self.session, media_id, output_dir)
+                if raw.startswith("Error:"):
+                    raise ValueError(raw)
+                source = json.loads(raw)["path"]
+
+            source_path = self._resolve_path(source).resolve()
+            self._contain_av_token("ffmpeg", str(source_path))
+            if not source_path.is_file():
+                raise FileNotFoundError(f"Audio source does not exist: {source_path}")
+
+            sample_rate = 48_000
+            samples_per_chunk = int(max_seconds * sample_rate)
+            manifest = output_dir / f"{output_dir.name}.csv"
+            await self.ffmpeg(
+                "-v", "error", "-n", "-protocol_whitelist", "file",
+                "-format_whitelist", "aac,aiff,amr,ape,asf,flac,matroska,webm,mov,mp3,ogg,wav,w64",
+                "-i", source_path, "-map", "0:a:0",
+                # Emit one packet per chunk so a segment cannot straddle a cut.
+                "-af", f"aresample={sample_rate},asetnsamples=n={samples_per_chunk}:p=0,asetpts=N/SR/TB",
+                "-c:a", "pcm_s16le", "-f", "segment", "-segment_format", "wav",
+                "-segment_time", f"{samples_per_chunk / sample_rate:.6f}",
+                "-segment_time_delta", "0.000001", "-reset_timestamps", "1",
+                "-segment_list", manifest, "-segment_list_type", "csv",
+                output_dir / f"{output_dir.name}-part-%06d.wav",
+            )
+            with manifest.open(newline="", encoding="utf-8") as rows:
+                chunks = [
+                    ToolResult(
+                        path=output_dir / filename,
+                        tool_name="split_audio",
+                        task_type="code",
+                        parameters={
+                            "start_seconds": float(start),
+                            "duration_seconds": round(float(end) - float(start), 6),
+                        },
+                        input_media_ids=[media_id] if media_id is not None else [],
+                    )
+                    for filename, start, end in csv.reader(rows)
+                    if float(end) > float(start)
+                ]
+            if not chunks:
+                raise ValueError("Audio source contains no samples")
+            manifest.unlink()
+            if media_id is not None:
+                source_path.unlink()
+            return chunks
+        except BaseException:
+            shutil.rmtree(output_dir, ignore_errors=True)
+            raise
 
     async def ffmpeg(self, *args, timeout: float = 600.0, check: bool = True) -> AVToolResult:
         """Run ffmpeg in the chat workspace (concat, trim, remux, extract frames...).

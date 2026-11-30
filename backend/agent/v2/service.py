@@ -39,6 +39,7 @@ from .llm_options import agent_llm_options
 from ..hitl import HumanActionRequired
 from .permissions import check_permission_for_call, check_stp_permission, apply_permission, apply_stp_permission
 from .prompts import get_system_prompt
+from .tools.antigravity_image import AntigravityImageUnresolved
 from .tools.bash import get_shell_runtime_name
 from .tools_registry import get_tools_schema, get_tool, get_all_tools
 from .tools.notepad import format_notepad_for_prompt
@@ -654,6 +655,7 @@ async def _execute_tool_call(
     """
     _raise_if_interrupted(chat_id)
     tool_llm_usage = None
+    unresolved_image = None
     injected_messages: list[dict] = []
     try:
         trace_arguments = json.loads(fn_arguments) if fn_arguments else {}
@@ -789,6 +791,11 @@ async def _execute_tool_call(
                 session_lock=session_lock,
             )
             raise
+        except AntigravityImageUnresolved as exc:
+            unresolved_image = exc
+            result_str = f"Error: {exc}"
+            if run_context is not None:
+                run_context["unresolved_antigravity_image"] = exc
         except Exception as e:
             log.error(f"Tool {fn_name} error: {e}")
             result_str = f"Error: {e}"
@@ -931,6 +938,8 @@ async def _execute_tool_call(
             "source": "run_code",
         })
 
+    if unresolved_image is not None and run_context is None:
+        raise unresolved_image
     return result_str
 
 
@@ -1863,6 +1872,8 @@ async def _run_agentic_loop_inner(
                 skip_reason=skip_reason,
                 run_context=run_context,
             )
+            if failure := run_context.get("unresolved_antigravity_image"):
+                raise failure
             # Track newly invoked skills
             if fn_name == "skill":
                 try:
@@ -1945,6 +1956,15 @@ async def _run_agentic_loop_inner(
             previous_video_plan, current_video_plan, continuing=video_preparation_in_progress,
         )
         previous_video_plan = current_video_plan
+        if current_video_plan:
+            assets = current_video_plan["assets"]
+            ready = sum(asset["media_id"] is not None for asset in assets)
+            system_reminders.append(
+                f"SAVED VIDEO PLAN: {current_video_plan['target_duration']:g}s, "
+                f"{ready}/{len(assets)} assets bound, {len(current_video_plan['clips'])} clips planned. "
+                "When resuming preparation, load the exact state with await stimma.video_plan() "
+                "and reuse bound media IDs."
+            )
         if h3_available:
             system_reminders.append(
                 "VIDEO DISPATCH MODE (authoritative for this chat): "
@@ -1959,10 +1979,12 @@ async def _run_agentic_loop_inner(
                 "For video execution, do not invent an adapter import or claim a queued job; report provider availability so the user can reconnect H3."
             )
         system_reminders.append(
-            "CHAT VIDEO REFERENCE ROUTING (authoritative): only use attached videos or audios as "
-            "hard references when the user prompt already contains explicit `<Video N>` and `<Audio N>` tags. "
-            "Do not infer tags from ordinary words like video, audio, soundtrack, and do not add missing tags. "
-            "If no explicit video/audio tags are present, do not route to Ref2VA from attachments alone. "
+            "CHAT VIDEO REFERENCE ROUTING (authoritative): treat attached video as a hard reference when "
+            "the user includes a `<Video N>` tag. Use audio as a hard reference when the user includes "
+            "an `<Audio N>` tag or explicitly asks to condition the generated clips on that audio. "
+            "For longer audio conditioning, split with `stimma.split_audio`, assign one segment per clip "
+            "in `input_audios`, and write the corresponding clip-local `<Audio 1>` tag in the R2V prompt. "
+            "For a soundtrack the user wants to hear unchanged, use the original audio in the final edit. "
             "If an explicit reference tag points to a missing reference, generation is blocked with a "
             "`generation_reference_mismatch` warning. Ask the user to confirm before retrying; "
             "only after an explicit yes may you retry with `confirm_reference_mismatch=True`."
@@ -2416,6 +2438,8 @@ async def _run_agentic_loop_inner(
                             skip_reason=skip_reason,
                             run_context=run_context,
                         )
+                        if failure := run_context.get("unresolved_antigravity_image"):
+                            raise failure
                     except HumanActionRequired:
                         # Delegate subagent paused for permission — propagate as _PermissionPause
                         raise _PermissionPause()
@@ -2507,6 +2531,9 @@ async def _run_agentic_loop_inner(
                             for tc_id, fname, fargs, c_item, skip_reason in created_call_items
                         ]
                         await asyncio.gather(*tasks)
+
+            if failure := run_context.get("unresolved_antigravity_image"):
+                raise failure
 
             # The model invoked `finish` — explicit end of turn. `finish` is
             # pure control flow; the assistant's message is its closing remark.

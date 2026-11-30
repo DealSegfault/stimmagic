@@ -1,4 +1,7 @@
 import json
+import shutil
+import subprocess
+import wave
 from pathlib import Path
 
 import pytest
@@ -177,6 +180,64 @@ async def test_run_code_ffmpeg_and_ffprobe_in_workspace(session, test_chat, tmp_
 
     assert result.splitlines()[:2] == ["0", "1"]
     assert (workspace / "out.mp4").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
+async def test_run_code_splits_library_audio_into_video_references(session, test_chat, tmp_path, monkeypatch):
+    from generation_queue import GenerationQueue
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setattr("agent.v2.tools.library._get_default_folder", lambda _=None: str(tmp_path / "output"))
+    source = tmp_path / "soundtrack.wav"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=30.25:r=44100", str(source),
+    ], check=True)
+    media = await create_media_item(session, file_path=source, file_format="wav")
+
+    result = await run_code(
+        code=f"""
+chunks = await stimma.split_audio({media.id})
+saved = await stimma.library.save(chunks[0])
+plan = await stimma.video_plan({{
+    "target_duration": 15,
+    "assets": [{{"name": "Audio 1", "media_id": saved["media_id"]}}],
+    "clips": [{{
+        "id": "Shot 1",
+        "tool_id": "comfy:minimax_h3_r2v",
+        "duration": 15,
+        "edit_duration": 15,
+        "parameters": {{"prompt": "<Audio 1>", "input_audios": [saved["media_id"]]}},
+    }}],
+}})
+print(json.dumps({{
+    "references": plan["clips"][0]["parameters"]["input_audios"],
+    "paths": [str(chunk.path) for chunk in chunks],
+    "timings": [chunk.parameters for chunk in chunks],
+}}))
+""",
+        session=session,
+        chat_id=test_chat.id,
+        workspace_dir=workspace,
+    )
+
+    report = json.loads(result)
+    assert report["timings"] == [
+        {"start_seconds": 0, "duration_seconds": 15},
+        {"start_seconds": 15, "duration_seconds": 15},
+        {"start_seconds": 30, "duration_seconds": 0.25},
+    ]
+    for path, frames in zip(report["paths"], [720_000, 720_000, 12_000], strict=True):
+        assert Path(path).is_relative_to(workspace)
+        with wave.open(path, "rb") as chunk:
+            assert chunk.getframerate() == 48_000
+            assert chunk.getnframes() == frames
+    parameters = await GenerationQueue()._resolve_media_ids_in_params(
+        session, {"input_audios": report["references"]},
+    )
+    with wave.open(parameters["input_audios"][0], "rb") as reference:
+        assert reference.getnframes() == 720_000
 
 
 @pytest.mark.asyncio

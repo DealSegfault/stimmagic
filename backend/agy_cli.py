@@ -8,9 +8,12 @@ keeps ownership of tool execution and its permission model.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
+import re
 import shutil
+import tempfile
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,6 +23,10 @@ from core.logging import get_logger
 
 
 log = get_logger(__name__)
+
+# AGY clips a single model-visible prompt near 192 KB, even with stdin transport.
+_MAX_PROMPT_BYTES = 185_000
+EMPTY_CONVERSATION_ERROR = "failed to start conversation: backend returned an empty conversation id"
 
 
 class AgyCLIError(RuntimeError):
@@ -105,15 +112,160 @@ def _output_schema(tool_names: List[str]) -> Dict[str, Any]:
     }
 
 
+def _archive_agy_context(text: str, workdir: Path) -> Path:
+    filename = hashlib.sha256(text.encode("utf-8")).hexdigest()[:20] + ".txt"
+    relative = Path(".stimma") / "agy-context" / filename
+    root = workdir.resolve()
+    path = root / relative
+    if not path.parent.resolve().is_relative_to(root):
+        raise AgyCLIError("Antigravity context archive must be inside the chat workspace.")
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if path.is_symlink() or not path.is_file():
+        with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+            staged = Path(tmp) / filename
+            staged.write_text(text, encoding="utf-8")
+            staged.replace(path)
+    return relative
+
+
+def _roll_up_agy_history(
+    messages: List[Dict[str, Any]], encoded: list[str], total: int,
+    budget: int, latest_user: int | None, workdir: Path | None,
+) -> str:
+    # Keep the call and its results together when moving a batch out of the prompt.
+    batches: list[list[int]] = []
+    for i, message in enumerate(messages):
+        if message.get("role") == "tool" and batches and messages[batches[-1][0]].get("tool_calls"):
+            batches[-1].append(i)
+        else:
+            batches.append([i])
+
+    protected = {i for i, message in enumerate(messages) if message.get("role") == "system"}
+    if latest_user is not None:
+        protected.add(latest_user)
+    first_user = next((i for i, message in enumerate(messages)
+                       if message.get("role") == "user" and message.get("name") != "_stimma_context"), None)
+    latest_result = next((batch for batch in reversed(batches) if messages[batch[-1]].get("role") == "tool"), None)
+
+    def archive_order(batch: list[int]) -> tuple[int, int]:
+        message = messages[batch[0]]
+        if batch == latest_result:
+            return 4, batch[0]
+        if batch[0] == first_user:
+            return 3, batch[0]
+        if message.get("role") == "user":
+            return (1 if message.get("name") == "_stimma_context" else 2), batch[0]
+        return 0, batch[0]
+
+    receipts = {
+        media_id: filename
+        for message in messages if message.get("role") == "tool" and isinstance(message.get("content"), str)
+        for media_id, filename in re.findall(
+            r'<result media_id=(\d+)(?: workspace_file="([^"\n]{1,128})")?', message["content"]
+        )
+    }
+    archive_placeholder = ".stimma/agy-context/" + "0" * 20 + ".txt" if workdir is not None else ""
+    receipt_text = ", ".join(f"{media_id} ({filename})" if filename else media_id
+                             for media_id, filename in list(receipts.items())[-12:])
+
+    def marker(archive: str, include_receipts: bool = True) -> str:
+        note = "Earlier chat history was compacted."
+        if archive:
+            note += f" Use Stimma's read_file or run_code to read small slices of {archive} if needed."
+        if receipt_text and include_receipts:
+            note += " Recorded generated media to look up and reuse: " + receipt_text + "."
+        return json.dumps({"role": "user", "name": "_stimma_context", "content": note},
+                          ensure_ascii=False, separators=(",", ":"))
+
+    reserve = len(marker(archive_placeholder).encode("utf-8")) + 1
+    omitted: set[int] = set()
+    for batch in sorted(batches, key=archive_order):
+        if protected.intersection(batch):
+            continue
+        omitted.update(batch)
+        total -= sum(len(encoded[i].encode("utf-8")) + 1 for i in batch)
+        if total + reserve <= budget:
+            break
+    total = max(2, total)
+    if total > budget:
+        raise AgyCLIError(
+            f"Antigravity's system instructions and latest request need {total:,} bytes "
+            f"with {budget:,} available after tool schemas."
+        )
+
+    archived = ""
+    if workdir is not None:
+        original = "\n".join(json.dumps(messages[i], ensure_ascii=False, separators=(",", ":"))
+                             for i in sorted(omitted))
+        archived = _archive_agy_context(original, workdir).as_posix()
+    summary = marker(archived)
+    if total + len(summary.encode("utf-8")) + 1 > budget:
+        summary = marker(archived, include_receipts=False)
+    kept = [entry for i, entry in enumerate(encoded) if i not in omitted]
+    if total + len(summary.encode("utf-8")) + 1 <= budget:
+        kept.insert(min(omitted), summary)
+    log.info("AGY archived older chat history", entries=len(omitted), history_budget_bytes=budget)
+    return "[" + ",".join(kept) + "]"
+
+
+def _bounded_conversation(messages: List[Dict[str, Any]], budget: int, workdir: Optional[Path]) -> str:
+    encoded = [json.dumps(message, ensure_ascii=False, separators=(",", ":")) for message in messages]
+    sizes = [len(entry.encode("utf-8")) for entry in encoded]
+    total = sum(sizes) + max(0, len(encoded) - 1) + 2
+    if total <= budget:
+        return "[" + ",".join(encoded) + "]"
+
+    latest_user = next((
+        i for i in reversed(range(len(messages)))
+        if messages[i].get("role") == "user" and messages[i].get("name") != "_stimma_context"
+    ), None)
+    priority = {"tool": 0, "assistant": 1}
+    candidates = sorted(
+        (i for i, message in enumerate(messages)
+         if i != latest_user and message.get("role") != "system" and sizes[i] > 4_096),
+        key=lambda i: (priority.get(messages[i].get("role"), 2), i),
+    )
+    for i in candidates:
+        message = messages[i]
+        content = message.get("content")
+        preview = content if isinstance(content, str) and not message.get("tool_calls") else encoded[i]
+        preview_bytes = preview.encode("utf-8")
+        note = "[Long history entry abbreviated. Reuse any recorded results.]"
+        if workdir is not None:
+            relative = _archive_agy_context(preview, workdir)
+            note = (f"[Full history entry: {relative.as_posix()}. Use run_code to read a small text slice "
+                    "if needed. Reuse any recorded results.]")
+        compact = {key: message[key] for key in ("role", "name", "tool_call_id") if key in message}
+        head = preview_bytes[:900].decode("utf-8", errors="ignore")
+        tail = preview_bytes[-900:].decode("utf-8", errors="ignore")
+        compact["content"] = f"{head}\n{note}\n{tail}"
+        if message.get("tool_calls"):
+            compact["tool_calls"] = [
+                {"id": call.get("id"), "type": "function",
+                 "function": {"name": call.get("function", {}).get("name"), "arguments": "{}"}}
+                for call in message["tool_calls"]
+            ]
+        replacement = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+        total += len(replacement.encode("utf-8")) - sizes[i]
+        encoded[i] = replacement
+        if total <= budget:
+            return "[" + ",".join(encoded) + "]"
+
+    return _roll_up_agy_history(messages, encoded, total, budget, latest_user, workdir)
+
+
 def _planner_prompt(
     messages: List[Dict[str, Any]],
     tools: Optional[List[Dict[str, Any]]],
     workdir: Optional[Path] = None,
 ) -> str:
-    safe_messages = _scrub_large_data(messages)
+    # Native providers use this metadata to replay calls. AGY reads the normalized messages.
+    safe_messages = _scrub_large_data([
+        {key: value for key, value in message.items() if key != "_stimma_provider_state"}
+        for message in messages
+    ])
     safe_tools = tools or []
-    workspace_hint = str(workdir) if workdir else "the current Stimma chat workspace"
-    return (
+    prefix = (
         "You are the language-model planner inside Stimma. Work only from the "
         "conversation and tool schemas below. Do not run shell commands, browse, "
         "inspect files, edit files, or invoke external agent tools directly. Stimma itself "
@@ -157,21 +309,23 @@ def _planner_prompt(
         "- Lightning must be indirect off-screen sheet lightning: a brief cool-white "
         "ambient exposure lift reflected on wet surfaces, with no visible bolt, branching "
         "shape, glowing streak, or electrical arc in frame.\n\n"
-        f"CONVERSATION_JSON:\n{json.dumps(safe_messages, ensure_ascii=False)}\n\n"
-        f"STIMMA_TOOLS_JSON:\n{json.dumps(safe_tools, ensure_ascii=False)}"
+        f"STIMMA_TOOLS_JSON:\n{json.dumps(safe_tools, ensure_ascii=False, separators=(',', ':'))}\n\n"
+        "CONVERSATION_JSON:\n"
     )
+    return prefix + _bounded_conversation(safe_messages, _MAX_PROMPT_BYTES - len(prefix.encode("utf-8")), workdir)
 
 
-def _parse_completion(text: str, allowed_tools: set[str]) -> AgyCLICompletion:
-    try:
-        raw_payload = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise AgyCLIError(f"Antigravity CLI returned invalid JSON: {exc}") from exc
+def _read_stream_result(path: Path) -> Dict[str, Any]:
+    result: Dict[str, Any] = {}
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            event = json.loads(line)
+            if event.get("event") == "result" and isinstance(event.get("result"), dict):
+                result = event["result"]
+    return result
 
-    if not isinstance(raw_payload, dict):
-        raise AgyCLIError("Antigravity CLI output is not a JSON object.")
 
-    # Agy CLI print mode returns {status, structured_output, response, usage, ...}
+def _parse_completion(raw_payload: Dict[str, Any], allowed_tools: set[str]) -> AgyCLICompletion:
     payload: Dict[str, Any]
     if "structured_output" in raw_payload and isinstance(raw_payload["structured_output"], dict):
         payload = raw_payload["structured_output"]
@@ -286,19 +440,22 @@ async def complete_with_agy_cli(
         if tool.get("function", {}).get("name")
     ]
     timeout_seconds = float(os.environ.get("STIMMA_AGY_TIMEOUT_SECONDS", "300"))
-    workdir = Path(
-        working_directory
-        or os.environ.get("STIMMA_AGY_WORKDIR", Path(__file__).resolve().parent.parent)
-    ).expanduser()
-    prompt = _planner_prompt(messages, tools, workdir)
+    workdir = working_directory or os.environ.get("STIMMA_AGY_WORKDIR")
+    prompt = _planner_prompt(messages, tools, Path(workdir).expanduser() if workdir else None)
     schema = _output_schema(tool_names)
+    request = (json.dumps({
+        "event": "user",
+        "message": {"role": "user", "content": [{"type": "text", "text": prompt}]},
+    }, ensure_ascii=False) + "\n").encode("utf-8")
 
     command = [
         executable,
         "-p",
-        prompt,
+        "",
+        "--input-format",
+        "stream-json",
         "--output-format",
-        "json",
+        "stream-json",
         "--json-schema",
         json.dumps(schema, ensure_ascii=False),
         "--disable-slash-commands",
@@ -312,54 +469,50 @@ async def complete_with_agy_cli(
     ):
         command.extend(["--effort", reasoning_level])
 
-    import tempfile
-
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_seconds
     with tempfile.TemporaryDirectory(prefix="stimma-agy-") as temp_dir:
         stdout_file = Path(temp_dir) / "stdout.log"
         stderr_file = Path(temp_dir) / "stderr.log"
-        with open(stdout_file, "wb") as out_f, open(stderr_file, "wb") as err_f:
-            process = await asyncio.create_subprocess_exec(
-                *command,
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=out_f,
-                stderr=err_f,
-            )
-            try:
-                await asyncio.wait_for(
-                    process.wait(),
-                    timeout=timeout_seconds,
+        can_retry_start = True
+        while True:
+            with open(stdout_file, "wb") as out_f, open(stderr_file, "wb") as err_f:
+                process = await asyncio.create_subprocess_exec(
+                    *command,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=out_f,
+                    stderr=err_f,
                 )
-            except asyncio.CancelledError:
-                await _stop_process(process)
-                raise
-            except asyncio.TimeoutError as exc:
-                await _stop_process(process)
-                raise AgyCLIError(
-                    f"Antigravity CLI timed out after {timeout_seconds:.0f} seconds."
-                ) from exc
-
-        stderr_text = stderr_file.read_text(encoding="utf-8", errors="replace").strip()
-        stdout_text = stdout_file.read_text(encoding="utf-8", errors="replace").strip()
-
-        if process.returncode != 0:
-            diagnostic = ""
-            if stdout_text:
                 try:
-                    payload = json.loads(stdout_text)
-                    if isinstance(payload, dict):
-                        diagnostic = str(payload.get("error") or payload.get("response") or "")
-                except json.JSONDecodeError:
-                    diagnostic = stdout_text[-2000:]
-            if not diagnostic:
-                diagnostic = stderr_text[-2000:]
-            raise AgyCLIError(
-                f"Antigravity CLI exited with status {process.returncode}: {diagnostic or 'no diagnostic'}"
-            )
+                    await asyncio.wait_for(process.communicate(request), timeout=deadline - loop.time())
+                except asyncio.CancelledError:
+                    await _stop_process(process)
+                    raise
+                except asyncio.TimeoutError as exc:
+                    await _stop_process(process)
+                    raise AgyCLIError(
+                        f"Antigravity CLI timed out after {timeout_seconds:.0f} seconds."
+                    ) from exc
 
-        if not stdout_text:
-            raise AgyCLIError("Antigravity CLI returned empty response.")
+            try:
+                result = _read_stream_result(stdout_file)
+            except (json.JSONDecodeError, AttributeError) as exc:
+                raise AgyCLIError(f"Antigravity CLI returned an invalid stream: {exc}") from exc
+            finished_reason = result.get("finished_reason")
+            if process.returncode == 0 and result.get("status") == "SUCCESS" and not finished_reason:
+                return _parse_completion(result, set(tool_names))
 
-        return _parse_completion(
-            stdout_text,
-            set(tool_names),
-        )
+            diagnostic = str(result.get("error") or finished_reason or (
+                stderr_file.read_text(encoding="utf-8", errors="replace").strip()[-2000:]
+            ) or "no complete result")
+            # AGY can race while opening its conversation database, before a model turn starts.
+            if (
+                can_retry_start and loop.time() < deadline
+                and EMPTY_CONVERSATION_ERROR in diagnostic
+            ):
+                log.warning("AGY conversation startup failed; retrying once", model=model)
+                can_retry_start = False
+                continue
+            if process.returncode:
+                raise AgyCLIError(f"Antigravity CLI exited with status {process.returncode}: {diagnostic}")
+            raise AgyCLIError(f"Antigravity CLI did not complete the turn: {diagnostic}")

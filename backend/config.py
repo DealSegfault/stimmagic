@@ -19,6 +19,7 @@ LEGACY_LLM_MODEL_SLUGS = {
     "codex-cli:gpt-5.6-sol": "codex-cli:gpt-6.1-sol",
     "codex-cli:gpt-5.6-terra": "codex-cli:gpt-6.1-sol",
     "codex-cli:gpt-5.6-luna": "codex-cli:gpt-6-luna",
+    "agy-cli:gemini-3.1-pro": "agy-cli:gemini-4-neon-high",
     "agy-cli:gemini-3.7-flash": "agy-cli:gemini-3.8-flash",
     "agent-max": "stimma:minimax-m3",
     "default": "stimma:minimax-m3",
@@ -30,8 +31,10 @@ LEGACY_LLM_MODEL_SLUGS = {
 # Reasoning levels each replacement model accepts, used when migrating a saved
 # per-slug reasoning selection off a retired alias.
 LEGACY_LLM_REASONING_LEVELS = {
-    "codex-cli:gpt-6.1-sol": {"low", "medium", "high"},
-    "codex-cli:gpt-6-luna": {"low", "medium", "high"},
+    "codex-cli:gpt-6.1-sol": {"low", "medium", "high", "xhigh", "max", "ultra"},
+    "codex-cli:gpt-6-luna": {"low", "medium", "high", "xhigh", "max"},
+    "agy-cli:gemini-4-neon-high": {"off"},
+    "agy-cli:gemini-3.8-flash": {"off"},
     "stimma:minimax-m3": {"off", "high"},
     "stimma:claude-opus-5": {"off", "low", "medium", "high", "xhigh", "max"},
 }
@@ -74,82 +77,68 @@ def _inject_codex_cli_provider(config_data: dict, executable: Optional[str]) -> 
         return
 
     supported_models = {
-        'gpt-6-astra': 'GPT-6 Astra · ChatGPT',
-        'gpt-6.1-sol': 'GPT-6.1 Sol · ChatGPT',
-        'gpt-6-luna': 'GPT-6.0 Luna · ChatGPT',
+        'gpt-6.2-sol': 'GPT-6.2 Sol',
+        'gpt-6.2-astra': 'GPT-6.2 Astra',
+        'gpt-6.1-terra': 'GPT-6.1 Terra',
+        'gpt-6.1-sol': 'GPT-6.1 Sol',
+        'gpt-6-astra': 'GPT-6 Astra',
+        'gpt-6-sol': 'GPT-6 Sol',
+        'gpt-6-luna': 'GPT-6 Luna',
     }
     providers = config_data.setdefault('llm_providers', [])
     existing = next(
         (provider for provider in providers if provider.get('kind') == 'codex_cli'),
         None,
     )
-    if existing:
-        if existing.get('deleted_at'):
-            return
-        models = existing.setdefault('models', [])
-        template = next((model for model in models if model.get('model_id')), {})
-        models[:] = [model for model in models if not model.get('model_id', '').startswith('gpt-5.6')]
-        for candidate_id, name in supported_models.items():
-            if any(model.get('model_id') == candidate_id for model in models):
-                continue
-            models.append({
-                **template,
-                'id': f"{existing.get('id', 'codex-cli')}:{candidate_id}",
-                'model_id': candidate_id,
-                'name': name,
-                'model_vendor': 'openai',
-                'enabled': True,
-            })
+    if existing and existing.get('deleted_at'):
         return
 
-    model_id = os.environ.get('STIMMA_CODEX_MODEL', 'gpt-6-luna').strip()
-    if not model_id or model_id.startswith('gpt-5.6'):
-        model_id = 'gpt-6-luna'
-
-    # Keep the environment override first for installations that use it as
-    # their default, while making the ChatGPT-backed models selectable
-    # from the shared chat model picker.
-    model_ids = [model_id, *(
-        supported_id for supported_id in supported_models
-        if supported_id != model_id
-    )]
-    providers.append({
-        'id': 'codex-cli',
-        'kind': 'codex_cli',
-        'name': 'Codex CLI · ChatGPT',
-        'base_url': 'codex-cli://local',
-        'enabled': True,
-        'models': [{
-            'id': f'codex-cli:{candidate_id}',
-            'model_id': candidate_id,
-            'name': supported_models.get(candidate_id, candidate_id),
-            'model_vendor': 'openai',
+    if existing is None:
+        existing = {
+            'id': 'codex-cli',
+            'kind': 'codex_cli',
+            'name': 'Codex CLI · ChatGPT',
+            'base_url': 'codex-cli://local',
             'enabled': True,
-            'max_context_tokens': 256_000,
-            'input_modalities': ['text', 'image'],
-            'supports_tools': True,
-            'reasoning': {
-                'mode': 'optional',
-                'levels': ['low', 'medium', 'high'],
-                'default': 'low',
-                'quick_task': 'low',
-                'control': 'none',
-                'wire_levels': {},
-            },
-            'content_policy_enabled': True,
-            'reasoning_control_source': 'manual',
-        } for candidate_id in model_ids],
-    })
+            'models': [],
+        }
+        providers.append(existing)
+        default = os.environ.get('STIMMA_CODEX_MODEL', '').strip()
+        if not default or default.startswith('gpt-5.6'):
+            default = 'gpt-6-luna'
+        supported_models = {default: supported_models.get(default, default), **supported_models}
+
+    models = existing.setdefault('models', [])
+    models[:] = [model for model in models if not model.get('model_id', '').startswith('gpt-5.6')]
+    by_model = {model.get('model_id'): model for model in models}
+    for model_id, name in supported_models.items():
+        levels = ['low', 'medium', 'high']
+        if name != model_id:
+            levels += ['xhigh', 'max']
+            if model_id != 'gpt-6-luna':
+                levels.append('ultra')
+        model = by_model.get(model_id)
+        if model is None:
+            model = {
+                'id': f"{existing.get('id', 'codex-cli')}:{model_id}",
+                'model_id': model_id,
+                'name': f'{name} · ChatGPT' if name != model_id else name,
+                'model_vendor': 'openai',
+                'enabled': True,
+                'max_context_tokens': 256_000,
+                'input_modalities': ['text', 'image'],
+                'supports_tools': True,
+            }
+            models.append(model)
+        model['reasoning'] = {
+            'mode': 'optional', 'levels': levels, 'default': 'low',
+            'quick_task': 'low', 'control': 'none', 'wire_levels': {},
+        }
+        model['reasoning_control_source'] = 'manual'
 
 
-def _inject_agy_cli_model(config_data: dict) -> None:
-    """Add Gemini 3.8 Flash to an existing Antigravity CLI provider.
-
-    AGY CLI providers are configured by the user, so this is a runtime-only
-    compatibility addition for installs that already have an AGY provider.
-    The CLI owns its authentication and model selection; Stimma only exposes
-    the model in the local picker.
-    """
+def _inject_agy_cli_models(config_data: dict) -> None:
+    """Expose the `agy models` catalog on an existing Antigravity CLI provider."""
     providers = config_data.get('llm_providers', [])
     existing = next(
         (provider for provider in providers if provider.get('kind') == 'agy_cli'),
@@ -159,25 +148,47 @@ def _inject_agy_cli_model(config_data: dict) -> None:
         return
 
     models = existing.setdefault('models', [])
-    template = next((model for model in models if model.get('model_id')), {})
     models[:] = [model for model in models if not re.match(
-        r'gemini[- ]3\.7[- ]flash\b', model.get('model_id', ''), re.IGNORECASE,
+        r'gemini[- ](?:3\.1[- ]pro|3\.7[- ]flash)\b', model.get('model_id', ''), re.IGNORECASE,
     )]
+    catalog = [
+        (f'{family}-{effort.lower()}', f'{name} ({effort})', 'gemini')
+        for family, name, efforts in (
+            ('gemini-4-neon', 'Gemini 4 Neon', ('High', 'XHigh', 'Medium', 'Low')),
+            ('gemini-4-carbon', 'Gemini 4 Carbon', ('Medium', 'High', 'Low')),
+            ('gemini-4-argon', 'Gemini 4 Argon', ('Medium', 'High', 'Low')),
+            ('gemini-4-hydrogen', 'Gemini 4 Hydrogen', ('High', 'XHigh', 'Medium', 'Low')),
+            ('gemini-3.8-flash', 'Gemini 3.8 Flash', ('High', 'Medium', 'Low')),
+        )
+        for effort in efforts
+    ] + [
+        ('gemini-pro-orchestrator-neon', 'Orchestrator (Neon)', 'gemini'),
+        ('gemini-pro-orchestrator', 'Orchestrator (Carbon)', 'gemini'),
+        ('gemini-pro-orchestrator-argon', 'Orchestrator (Argon)', 'gemini'),
+        ('claude-sonnet-4-6', 'Claude Sonnet 4.6 (Thinking)', 'anthropic'),
+        ('claude-opus-4-6-thinking', 'Claude Opus 4.6 (Thinking)', 'anthropic'),
+        ('gpt-oss-120b-medium', 'GPT-OSS 120B (Medium)', 'openai'),
+    ]
     provider_id = existing.get('id', 'agy-cli')
-    model_slug = f"{provider_id}:gemini-3.8-flash"
-    model_id = 'Gemini 3.8 Flash (High)'
-    if any(model.get('id') == model_slug or model.get('model_id') == model_id for model in models):
-        return
-
-    flash_model = dict(template)
-    flash_model.update({
-        'id': model_slug,
-        'model_id': model_id,
-        'name': 'Gemini 3.8 Flash · Antigravity',
-        'model_vendor': 'gemini',
-        'enabled': True,
-    })
-    models.append(flash_model)
+    for model_id, label, vendor in catalog:
+        # Keep the published slug for the previously registered High variant.
+        slug = 'gemini-3.8-flash' if model_id == 'gemini-3.8-flash-high' else model_id
+        full_slug = f'{provider_id}:{slug}'
+        model = next((model for model in models if model.get('id') == full_slug), None)
+        if model is None:
+            model = next((model for model in models if model.get('model_id') in (model_id, label)), None)
+        if model is None:
+            model = {'id': full_slug, 'max_context_tokens': 256_000, 'enabled': True}
+            models.append(model)
+        model.update({
+            'model_id': model_id,
+            'name': f'{label} · Antigravity',
+            'model_vendor': vendor,
+            'input_modalities': ['text', 'image'],
+            'supports_tools': True,
+            'reasoning': {'mode': 'none', 'levels': ['off'], 'default': 'off', 'quick_task': 'off'},
+            'reasoning_control_source': 'manual',
+        })
 
 
 def _inject_ollama_model(config_data: dict) -> None:
@@ -1235,7 +1246,7 @@ class Settings(BaseSettings):
         # key is copied into Stimma's configuration.
         from codex_cli import find_codex_executable
         _inject_codex_cli_provider(config_data, find_codex_executable())
-        _inject_agy_cli_model(config_data)
+        _inject_agy_cli_models(config_data)
         _inject_ollama_model(config_data)
         _inject_modal_gateway_provider(
             config_data,

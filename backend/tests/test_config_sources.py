@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 
 from config import (
     Settings,
-    _inject_agy_cli_model,
+    _inject_agy_cli_models,
     _inject_codex_cli_provider,
     _inject_modal_gateway_provider,
     _inject_ollama_model,
@@ -35,19 +35,24 @@ def test_installed_codex_cli_is_registered_without_api_key(monkeypatch):
     assert provider["models"][0]["model_id"] == "gpt-6-luna"
     assert {
         model["model_id"] for model in provider["models"]
-    } == {"gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna"}
+    } == {
+        "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol",
+        "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
+    }
     sol = next(model for model in provider["models"] if model["model_id"] == "gpt-6.1-sol")
     assert sol["name"] == "GPT-6.1 Sol · ChatGPT"
     astra = next(model for model in provider["models"] if model["model_id"] == "gpt-6-astra")
     assert astra["name"] == "GPT-6 Astra · ChatGPT"
     for model_id, name in (
         ("gpt-6.1-sol", "GPT-6.1 Sol · ChatGPT"),
-        ("gpt-6-luna", "GPT-6.0 Luna · ChatGPT"),
+        ("gpt-6-luna", "GPT-6 Luna · ChatGPT"),
     ):
         model = next(model for model in provider["models"] if model["model_id"] == model_id)
         assert model["name"] == name
         assert model["input_modalities"] == ["text", "image"]
         assert model["supports_tools"] is True
+    assert "ultra" in sol["reasoning"]["levels"]
+    assert provider["models"][0]["reasoning"]["levels"] == ["low", "medium", "high", "xhigh", "max"]
 
 
 def test_codex_cli_registration_respects_existing_provider():
@@ -67,7 +72,8 @@ def test_codex_cli_registration_respects_existing_provider():
     _inject_codex_cli_provider(config_data, "/usr/local/bin/codex")
 
     assert [model["model_id"] for model in existing["models"]] == [
-        "gpt-6-luna", "gpt-6-astra", "gpt-6.1-sol",
+        "gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra",
+        "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol",
     ]
     assert existing["models"][0]["enabled"] is False
     assert all(model["enabled"] for model in existing["models"][1:])
@@ -92,7 +98,8 @@ def test_codex_cli_removes_existing_retired_models():
     }]}
     _inject_codex_cli_provider(config_data, "/usr/local/bin/codex")
     assert {model["model_id"] for model in config_data["llm_providers"][0]["models"]} == {
-        "gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna",
+        "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol",
+        "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
     }
 
 def test_codex_cli_registration_respects_deleted_provider():
@@ -104,7 +111,7 @@ def test_codex_cli_registration_respects_deleted_provider():
     assert config_data["llm_providers"] == [existing]
 
 
-def test_agy_cli_registration_adds_gemini_38_flash():
+def test_agy_cli_registration_refreshes_the_catalog():
     existing = {
         "id": "agy-cli",
         "kind": "agy_cli",
@@ -112,18 +119,27 @@ def test_agy_cli_registration_adds_gemini_38_flash():
             "id": "agy-cli:gemini-3.7-flash",
             "model_id": "Gemini 3.7 Flash (High)",
             "name": "Gemini 3.7 Flash · Antigravity",
+        }, {
+            "id": "agy-cli:gemini-3.1-pro",
+            "model_id": "Gemini 3.1 Pro (High)",
         }],
     }
     config_data = {"llm_providers": [existing]}
 
-    _inject_agy_cli_model(config_data)
-    _inject_agy_cli_model(config_data)
+    _inject_agy_cli_models(config_data)
+    _inject_agy_cli_models(config_data)
 
-    flash = next(model for model in existing["models"] if model["id"] == "agy-cli:gemini-3.8-flash")
-    assert flash["model_id"] == "Gemini 3.8 Flash (High)"
-    assert flash["name"] == "Gemini 3.8 Flash · Antigravity"
+    models = {model["id"]: model for model in existing["models"]}
+    flash = models["agy-cli:gemini-3.8-flash"]
+    assert flash["model_id"] == "gemini-3.8-flash-high"
+    assert flash["name"] == "Gemini 3.8 Flash (High) · Antigravity"
     assert flash["model_vendor"] == "gemini"
-    assert len(existing["models"]) == 1
+    assert flash["reasoning"]["levels"] == ["off"]
+    assert models["agy-cli:gemini-4-neon-xhigh"]["model_id"] == "gemini-4-neon-xhigh"
+    assert models["agy-cli:claude-sonnet-4-6"]["model_vendor"] == "anthropic"
+    assert "agy-cli:gemini-3.1-pro" not in models
+    assert "agy-cli:gemini-3.7-flash" not in models
+    assert len(existing["models"]) == len(models) == 23
 
 
 def test_ollama_is_skipped_when_binary_is_missing():
@@ -426,6 +442,7 @@ async def test_removing_source_immediately_hides_and_deactivates_its_media(
     ("codex-cli:gpt-5.6-sol", "codex-cli:gpt-6.1-sol"),
     ("codex-cli:gpt-5.6-terra", "codex-cli:gpt-6.1-sol"),
     ("codex-cli:gpt-5.6-luna", "codex-cli:gpt-6-luna"),
+    ("agy-cli:gemini-3.1-pro", "agy-cli:gemini-4-neon-high"),
     ("agy-cli:gemini-3.7-flash", "agy-cli:gemini-3.8-flash"),
 ])
 def test_retired_cli_selection_uses_current_model(old, current):
@@ -438,7 +455,7 @@ def test_agy_removes_old_flash_when_replacement_already_exists():
         {"id": "custom-agy:gemini-3.7-flash", "model_id": "Gemini 3.7 Flash (High)"},
         {"id": "custom-agy:gemini-3.8-flash", "model_id": "Gemini 3.8 Flash (High)", "enabled": False},
     ]}
-    _inject_agy_cli_model({"llm_providers": [provider]})
-    assert len(provider["models"]) == 1
-    assert provider["models"][0]["model_id"] == "Gemini 3.8 Flash (High)"
+    _inject_agy_cli_models({"llm_providers": [provider]})
+    assert len(provider["models"]) == 23
+    assert provider["models"][0]["model_id"] == "gemini-3.8-flash-high"
     assert provider["models"][0]["enabled"] is False

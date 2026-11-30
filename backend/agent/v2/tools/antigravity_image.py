@@ -11,21 +11,46 @@ from contextlib import suppress
 import json
 import re
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any, Iterable
+from uuid import UUID
 
 from PIL import Image, UnidentifiedImageError
 from sqlalchemy import select
 
 from ..tools_registry import ToolParameter, tool
 from .library import save_workspace_file
-from agy_cli import _agy_executable
+from agy_cli import AgyCLIError, EMPTY_CONVERSATION_ERROR, _agy_executable, _read_stream_result
 from database import MediaItem
 from shot_continuity_service import validate_generation_request
 
 
 _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".tif", ".tiff"}
 _SAFE_OUTPUT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_IMAGE_AGENT_NAME = "stimma-image"
+_IMAGE_AGENT_MODEL = "gemini-4-hydrogen-high"
+_MAX_AGY_IMAGE_REFERENCES = 3
+_IMAGE_AGENT = """\
+---
+name: stimma-image
+description: Render one requested reference image for Stimma.
+mainAgent: true
+subagent: false
+inheritMcp: false
+excludeDefaultComponents: true
+tools:
+  - generate_image
+---
+
+# System Prompt
+Call generate_image once with the requested prompt, image paths, aspect ratio and image name.
+Return the generated file path, or the image tool's error.
+"""
+
+
+class AntigravityImageUnresolved(RuntimeError):
+    """An image attempt needs to stop here before another generation is queued."""
 
 
 def validate_generated_still(
@@ -251,6 +276,15 @@ RETURN THE EDITED IMAGE.\
 """
 
 
+def _validate_reference_count(count: int) -> None:
+    if count > _MAX_AGY_IMAGE_REFERENCES:
+        raise ValueError(
+            f"Antigravity accepts at most {_MAX_AGY_IMAGE_REFERENCES} reference images per render. "
+            f"Received {count}. Combine related references into one labeled sheet "
+            "or use the three references needed for this image."
+        )
+
+
 def build_antigravity_prompt(
     prompt: str,
     reference_files: list[tuple[int, Path]],
@@ -258,6 +292,7 @@ def build_antigravity_prompt(
     expected_dimensions: list[int] | tuple[int, int] | None = None,
 ) -> str:
     """Build the explicit prompt sent to AGY, including ordered references."""
+    _validate_reference_count(len(reference_files))
     references = "\n".join(
         f"<Picture {index}> (media_id={media_id}): {path}"
         for index, (media_id, path) in enumerate(reference_files, start=1)
@@ -308,9 +343,57 @@ def build_antigravity_prompt(
         f"TASK PROMPT:\n{prompt.strip()}\n\n"
         f"{size_instruction}"
         "OUTPUT CONTRACT:\n"
-        f"Once generate_image produces the image file, copy/move it to: {output_path}\n"
-        "Do not stop after describing the image. Do not save a second candidate."
+        f"Stimma will publish the generated file as {output_path.name}. "
+        "Return the path reported by generate_image and finish after one candidate."
     )
+
+
+def _agy_conversation_dir(stream_path: Path) -> Path | None:
+    with stream_path.open("rb") as stream:
+        for line in stream:
+            try:
+                event = json.loads(line)
+                if event.get("event") == "init":
+                    conversation_id = str(UUID(event["conversation_id"]))
+                    return Path.home() / ".gemini" / "antigravity-cli" / "brain" / conversation_id
+            except (ValueError, TypeError, KeyError, AttributeError):
+                continue
+    return None
+
+
+def _agy_output_candidate(output_path: Path, conversation_dir: Path | None) -> Path | None:
+    if output_path.is_file():
+        return output_path
+    if conversation_dir is None or conversation_dir.is_symlink():
+        return None
+    return max(
+        (path for path in conversation_dir.glob(f"{output_path.stem}_*")
+         if path.suffix.lower() in _IMAGE_SUFFIXES
+         and re.fullmatch(r"[0-9]+", path.stem.removeprefix(f"{output_path.stem}_"))
+         and not path.is_symlink() and path.is_file()),
+        key=lambda path: int(path.stem.rsplit("_", 1)[1]),
+        default=None,
+    )
+
+
+def _publish_agy_output(
+    source: Path, target: Path, expected_dimensions: list[int] | tuple[int, int] | None,
+) -> bool:
+    if source == target:
+        return not normalize_generated_still(target, expected_dimensions)
+    try:
+        with tempfile.TemporaryDirectory(dir=target.parent) as staging:
+            staged = Path(staging) / target.name
+            with Image.open(source) as image:
+                if target.suffix.lower() in (".jpg", ".jpeg"):
+                    image = image.convert("RGB")
+                image.save(staged)
+            if normalize_generated_still(staged, expected_dimensions):
+                return False
+            staged.replace(target)
+    except (OSError, ValueError, SyntaxError):
+        return False
+    return True
 
 
 async def _wait_for_agy_output(
@@ -319,12 +402,13 @@ async def _wait_for_agy_output(
     expected_dimensions: list[int] | tuple[int, int] | None,
     *,
     timeout_seconds: float = 600,
+    stream_path: Path | None = None,
 ) -> tuple[bytes, bytes, bool]:
     """Drain AGY while accepting a complete file even if print mode stays open."""
     communicate_task = asyncio.create_task(process.communicate())
     deadline = asyncio.get_running_loop().time() + timeout_seconds
-    last_signature: tuple[int, int] | None = None
-    stable_checks = 0
+    last_signature: tuple[Path, int, int] | None = None
+    conversation_dir = None
     output_ready = False
 
     while not communicate_task.done():
@@ -337,21 +421,19 @@ async def _wait_for_agy_output(
         await asyncio.wait({communicate_task}, timeout=min(0.5, remaining))
         if communicate_task.done():
             break
-        if not output_path.is_file():
+        if stream_path is not None and conversation_dir is None:
+            conversation_dir = _agy_conversation_dir(stream_path)
+        candidate = _agy_output_candidate(output_path, conversation_dir)
+        if candidate is None:
             continue
-        signature = (output_path.stat().st_size, output_path.stat().st_mtime_ns)
-        if signature == last_signature and not validate_generated_still(output_path):
-            stable_checks += 1
-        else:
-            stable_checks = 0
+        try:
+            stat = candidate.stat()
+        except FileNotFoundError:
+            continue
+        signature = (candidate, stat.st_size, stat.st_mtime_ns)
+        stable = signature == last_signature
         last_signature = signature
-        if stable_checks < 1:
-            continue
-        normalization_errors = normalize_generated_still(
-            output_path,
-            expected_dimensions,
-        )
-        if normalization_errors:
+        if not stable or not _publish_agy_output(candidate, output_path, expected_dimensions):
             continue
         output_ready = True
         if process.returncode is None:
@@ -371,7 +453,62 @@ async def _wait_for_agy_output(
         break
 
     stdout, stderr = await communicate_task
+    if not output_ready:
+        if stream_path is not None and conversation_dir is None:
+            conversation_dir = _agy_conversation_dir(stream_path)
+        candidate = _agy_output_candidate(output_path, conversation_dir)
+        if candidate is not None:
+            output_ready = _publish_agy_output(candidate, output_path, expected_dimensions)
     return stdout or b"", stderr or b"", output_ready
+
+
+async def _run_agy_image(
+    executable: str, prompt: str, workspace: Path, output_path: Path,
+    expected_dimensions: list[int] | tuple[int, int] | None,
+    *, timeout_seconds: float = 600,
+) -> tuple[int | None, str, bool]:
+    deadline = asyncio.get_running_loop().time() + timeout_seconds
+    with tempfile.TemporaryDirectory(prefix="stimma-agy-image-") as tmp:
+        cwd = Path(tmp)
+        agent_file = cwd / ".agents" / "agents" / _IMAGE_AGENT_NAME / "agent.md"
+        agent_file.parent.mkdir(parents=True)
+        agent_file.write_text(_IMAGE_AGENT, encoding="utf-8")
+        stream_path = cwd / "events.jsonl"
+        for attempt in range(2):
+            with stream_path.open("wb") as stream:
+                process = await asyncio.create_subprocess_exec(
+                    executable, "--agent", _IMAGE_AGENT_NAME, "--model", _IMAGE_AGENT_MODEL,
+                    "--disable-slash-commands",
+                    "--add-dir", str(workspace), "--output-format", "stream-json",
+                    "--print-timeout", "5m", "--print", prompt, cwd=str(cwd),
+                    stdin=asyncio.subprocess.DEVNULL, stdout=stream, stderr=asyncio.subprocess.PIPE,
+                )
+                try:
+                    stdout, stderr, ready = await _wait_for_agy_output(
+                        process, output_path, expected_dimensions,
+                        timeout_seconds=deadline - asyncio.get_running_loop().time(), stream_path=stream_path,
+                    )
+                except (asyncio.TimeoutError, asyncio.CancelledError):
+                    if process.returncode is None:
+                        with suppress(ProcessLookupError):
+                            process.kill()
+                    raise
+            if ready:
+                return process.returncode, "", True
+            try:
+                result = _read_stream_result(stream_path)
+            except (ValueError, AttributeError):
+                result = {}
+            diagnostic = str(result.get("error") or result.get("finished_reason") or result.get("response")
+                             or (stderr or stdout).decode(errors="replace")).strip()
+            if (
+                attempt == 0 and not ready and process.returncode
+                and EMPTY_CONVERSATION_ERROR in diagnostic
+                and _agy_conversation_dir(stream_path) is None
+                and asyncio.get_running_loop().time() < deadline
+            ):
+                continue
+            return process.returncode, diagnostic[:600], False
 
 
 async def _materialize_references(
@@ -423,9 +560,10 @@ def _shot_manifest_ids(shot_contract: dict[str, Any] | None) -> list[int]:
         ToolParameter(
             name="reference_media_ids",
             type="array",
-            description="Ordered canonical media IDs to send as <Picture 1>, <Picture 2>, ...; omit for text-only generation",
+            description="Up to three ordered media IDs as <Picture 1>, <Picture 2>, <Picture 3>; omit for text-only generation",
             required=False,
             items={"type": "integer"},
+            max_items=_MAX_AGY_IMAGE_REFERENCES,
         ),
         ToolParameter(
             name="output_name",
@@ -470,6 +608,7 @@ async def antigravity_image(
     workspace = Path(workspace_dir)
     try:
         media_ids = _normalize_media_ids(reference_media_ids)
+        _validate_reference_count(len(media_ids))
         name = _normalize_output_name(output_name)
     except ValueError as exc:
         return f"Error preparing Antigravity image generation: {exc}"
@@ -523,52 +662,23 @@ async def antigravity_image(
             output_path,
             expected_dimensions=expected_dimensions,
         )
-        executable = _agy_executable()
     except (OSError, ValueError, RuntimeError) as exc:
         return f"Error preparing Antigravity image generation: {exc}"
 
-    process = None
     try:
-        process = await asyncio.create_subprocess_exec(
-            executable,
-            "--dangerously-skip-permissions",
-            "--disable-slash-commands",
-            "--add-dir",
-            str(workspace),
-            "--print-timeout",
-            "5m",
-            "--print",
-            agy_prompt,
-            cwd=str(workspace),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        returncode, cli_output, output_ready = await _run_agy_image(
+            _agy_executable(), agy_prompt, workspace, output_path, expected_dimensions,
         )
-        stdout, stderr, output_ready = await _wait_for_agy_output(
-            process,
-            output_path,
-            expected_dimensions,
-        )
-    except asyncio.TimeoutError:
-        if process and process.returncode is None:
-            process.kill()
-        return "Error: Antigravity image generation timed out after 600 seconds"
-    except asyncio.CancelledError:
-        if process and process.returncode is None:
-            process.kill()
-        raise
-    except OSError as exc:
-        return f"Error launching Antigravity CLI: {exc}"
+    except asyncio.TimeoutError as exc:
+        raise AntigravityImageUnresolved(f"Antigravity timed out without a usable image for {name}.") from exc
+    except (AgyCLIError, OSError) as exc:
+        raise AntigravityImageUnresolved(f"Antigravity could not complete {name}: {exc}") from exc
 
-    cli_output = "\n".join(
-        part.decode(errors="replace") for part in (stdout or b"", stderr or b"") if part
-    ).strip()
-    if process.returncode != 0 and not output_ready:
-        return f"Error: Antigravity CLI exited with status {process.returncode}: {cli_output[-2000:] or 'no CLI diagnostic'}"
-    if not output_path.is_file():
-        return f"Error: Antigravity completed but did not create {output_path.name}: {cli_output[-2000:] or 'no CLI diagnostic'}"
-    output_errors = validate_generated_still(output_path, expected_dimensions)
-    if output_errors:
-        return "Error: Antigravity output preflight blocked the result:\n- " + "\n- ".join(output_errors)
+    if not output_ready:
+        raise AntigravityImageUnresolved(
+            f"Antigravity returned no usable image for {name} (exit {returncode}): "
+            f"{cli_output or 'no CLI diagnostic'}"
+        )
 
     provenance = {
         "task_type": "image-to-image" if media_ids else "text-to-image",
@@ -594,8 +704,12 @@ async def antigravity_image(
                 materialize_asset=output_role == "final",
             )
         )
+        if not saved.get("media_id"):
+            raise ValueError("missing media ID")
     except Exception as exc:
-        return f"Error saving Antigravity output to the library: {exc}"
+        raise AntigravityImageUnresolved(
+            f"Antigravity produced {name}, but Stimma could not save it to the library: {exc}"
+        ) from exc
 
     media_id = saved.get("media_id")
     session_media_ids = kwargs.get("session_media_ids")

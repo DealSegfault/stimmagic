@@ -7,9 +7,6 @@ bypassing the standard ComfyUI workflow framework.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
-import json
-import os
 from pathlib import Path
 import shutil
 import time
@@ -245,8 +242,7 @@ class AntigravityImageProvider(ToolProvider):
         try:
             from agent.v2.tools.antigravity_image import (
                 build_antigravity_prompt,
-                normalize_generated_still,
-                _wait_for_agy_output,
+                _run_agy_image,
             )
             agy_prompt = build_antigravity_prompt(
                 prompt=prompt,
@@ -272,47 +268,21 @@ class AntigravityImageProvider(ToolProvider):
             )
 
         # 4. Launch AGY subprocess
-        process = None
         try:
-            process = await asyncio.create_subprocess_exec(
-                executable,
-                "--dangerously-skip-permissions",
-                "--disable-slash-commands",
-                "--add-dir",
-                str(staging_dir),
-                "--print-timeout",
-                "5m",
-                "--print",
-                agy_prompt,
-                cwd=str(staging_dir),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr, output_ready = await _wait_for_agy_output(
-                process,
-                output_target,
-                [width, height],
-                timeout_seconds=300,
+            _, cli_output, output_ready = await _run_agy_image(
+                executable, agy_prompt, staging_dir, output_target, [width, height], timeout_seconds=300,
             )
         except asyncio.TimeoutError:
-            if process and process.returncode is None:
-                process.kill()
             yield ExecutionResult(
                 success=False,
                 error="Antigravity CLI génération dépassé le délai imparti (300s).",
             )
             return
         except Exception as exc:
-            if process and process.returncode is None:
-                process.kill()
             yield ExecutionResult(success=False, error=f"Erreur d'exécution AGY CLI: {exc}")
             return
 
-        cli_output = "\n".join(
-            part.decode(errors="replace") for part in (stdout or b"", stderr or b"") if part
-        ).strip()
-
-        if not output_target.is_file():
+        if not output_ready:
             yield ExecutionResult(
                 success=False,
                 error=f"Antigravity CLI n'a pas produit de fichier de sortie: {cli_output[-1000:] or 'Pas de diagnostic CLI'}",
@@ -320,7 +290,6 @@ class AntigravityImageProvider(ToolProvider):
             return
 
         # 5. Normalize & read output
-        normalize_generated_still(output_target, [width, height])
         output_bytes = output_target.read_bytes()
 
         if output_path:

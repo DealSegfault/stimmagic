@@ -193,6 +193,9 @@ def _repair_tool_call_pairing(messages: List[Dict[str, Any]]) -> None:
     Both are permanent once persisted: the same malformed history is rebuilt on
     every subsequent turn, so the chat stays bricked until it is repaired here.
     """
+    from llm import _normalize_parallel_tool_history
+
+    messages[:] = _normalize_parallel_tool_history(messages)
     _drop_orphaned_tool_results(messages)
     _synthesize_missing_tool_results(messages)
 

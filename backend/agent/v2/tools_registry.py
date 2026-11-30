@@ -55,6 +55,7 @@ class ToolParameter:
     enum: Optional[List[str]] = None
     items: Optional[Dict[str, Any]] = None  # For array types: schema of each item
     scopes: Optional[frozenset] = None  # None = visible in every scope the tool is; else restrict to these
+    max_items: Optional[int] = None
 
 
 @dataclass
@@ -96,6 +97,8 @@ class Tool:
                 prop["enum"] = p.enum
             if p.items:
                 prop["items"] = p.items
+            if p.max_items is not None:
+                prop["maxItems"] = p.max_items
             properties[p.name] = prop
             if p.required:
                 required.append(p.name)

@@ -389,9 +389,22 @@ def _normalize_parallel_tool_history(
                 })
             if state_calls:
                 calls = state_calls
+        elif not state and calls:
+            # Older CLI runs stored parallel calls as adjacent assistant rows.
+            # Rebuild the batch only if the results below match it in full.
+            calls = list(calls)
+            cursor = index + 1
+            while cursor < len(messages):
+                candidate = messages[cursor]
+                sibling_calls = candidate.get("tool_calls")
+                if (candidate.get("role") != "assistant" or not sibling_calls
+                        or candidate.get("_stimma_provider_state")):
+                    break
+                calls.extend(sibling_calls)
+                cursor += 1
 
         call_ids = [call.get("id") for call in calls if isinstance(call, dict) and call.get("id")]
-        if len(call_ids) < 2:
+        if len(call_ids) < 2 or len(set(call_ids)) != len(call_ids):
             normalized.append(message)
             index += 1
             continue

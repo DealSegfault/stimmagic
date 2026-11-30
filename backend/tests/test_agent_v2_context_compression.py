@@ -365,6 +365,25 @@ class TestOrphanedToolResults:
         _repair_tool_call_pairing(messages)
         assert messages == before
 
+    def test_legacy_parallel_cli_results_survive_skill_injection(self):
+        from agent.v2.conversation import _repair_tool_call_pairing
+
+        skill_context = {"role": "user", "name": "_stimma_context", "content": "Skill instructions."}
+        messages = [
+            {"role": "user", "content": "Prepare the video."},
+            self._assistant_batch("skill-a"),
+            self._assistant_batch("audio-b"),
+            self._tool_result("skill-a"),
+            skill_context,
+            {"role": "tool", "tool_call_id": "audio-b", "content": "Saved audio media 1126."},
+        ]
+        _repair_tool_call_pairing(messages)
+
+        assert [call["id"] for call in messages[1]["tool_calls"]] == ["skill-a", "audio-b"]
+        assert [message["tool_call_id"] for message in messages[2:4]] == ["skill-a", "audio-b"]
+        assert messages[3]["content"] == "Saved audio media 1126."
+        assert messages[4] == skill_context
+
     def test_repair_is_idempotent(self):
         from agent.v2.conversation import _repair_tool_call_pairing
 

@@ -39,7 +39,7 @@ async def test_antigravity_provider_inpaint_execution(tmp_path, monkeypatch):
     provider = AntigravityImageProvider()
     await provider.connect()
 
-    async def mock_wait_for_agy_output(process, output_path, dims, timeout_seconds=300):
+    async def mock_wait_for_agy_output(process, output_path, dims, **kwargs):
         # Create output image
         Image.new("RGB", (dims[0], dims[1]), color="green").save(output_path)
         return b"CLI finished", b"", True

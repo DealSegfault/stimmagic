@@ -29,6 +29,7 @@ from tests.helpers.media import create_media_item
     ("bash", "duplicate"),
     ("bash", "no_plan"),
     ("bash", "complete_plan"),
+    ("antigravity_image", "generation_unresolved"),
 ])
 async def test_agent_loop_continues_planned_assets_after_show_until_collective_review(
     session, test_chat, tmp_path, monkeypatch, backend, case,
@@ -77,6 +78,8 @@ async def test_agent_loop_continues_planned_assets_after_show_until_collective_r
 
     async def fake_generate(**kwargs):
         generated.append(kwargs)
+        if case == "generation_unresolved":
+            raise service.AntigravityImageUnresolved("AGY returned no usable image.")
         return "Generated the requested still image."
 
     def get_tool(name, **kwargs):
@@ -128,7 +131,16 @@ await stimma.video_plan({{key: plan[key] for key in ('target_duration', 'assets'
     completion = AsyncMock(side_effect=responses)
     monkeypatch.setattr(service, "llm_completion", completion)
 
+    if case == "generation_unresolved":
+        with pytest.raises(service.AntigravityImageUnresolved, match="no usable image"):
+            await service._run_agentic_loop_inner(test_chat, session, ws, max_turns=10)
+        assert len(generated) == completion.await_count == 1
+        assert read_settings(test_chat)["_video_plan"]["assets"][0]["media_id"] is None
+        return
     await service._run_agentic_loop_inner(test_chat, session, ws, max_turns=10)
+    first_messages = completion.await_args_list[0].args[1]
+    has_saved_plan = any("SAVED VIDEO PLAN: 30s" in str(message.get("content")) for message in first_messages)
+    assert has_saved_plan == (case != "no_plan")
     if case == "next_asset":
         assert len(generated) == 2
         settings = read_settings(test_chat)

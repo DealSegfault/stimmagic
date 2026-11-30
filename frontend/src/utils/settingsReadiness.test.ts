@@ -100,8 +100,8 @@ test('requires an available concrete or resolved LLM', () => {
 })
 
 
-test('retired GPT 5.6 and Gemini 3.7 Flash are hidden even in a stale catalog', () => {
-  for (const slug of ['codex-cli:gpt-5.6-sol', 'provider:gpt-5.6-terra', 'stimma:gpt-5.6-luna', 'agy-cli:gemini-3.7-flash']) {
+test('retired models are hidden even in a stale catalog', () => {
+  for (const slug of ['codex-cli:gpt-5.6-sol', 'provider:gpt-5.6-terra', 'stimma:gpt-5.6-luna', 'agy-cli:gemini-3.7-flash', 'agy-cli:gemini-3.1-pro']) {
     const retired = { slug, available: true }
     const auto = { slug: 'auto', source: 'auto', available: true, resolved_slug: slug }
     assert.equal(isSelectableModel(retired), false)
@@ -109,7 +109,7 @@ test('retired GPT 5.6 and Gemini 3.7 Flash are hidden even in a stale catalog', 
     assert.equal(selectableModelForSlug([retired], slug), undefined)
   }
   assert.equal(isSelectableModel({ name: 'Gemini 3.7 Flash · Antigravity', available: true }), false)
-  for (const slug of ['codex-cli:gpt-6.1-sol', 'codex-cli:gpt-6-luna', 'agy-cli:gemini-3.8-flash', 'stepfun:step-3.7-flash']) {
+  for (const slug of ['codex-cli:gpt-6.2-sol', 'codex-cli:gpt-6.1-sol', 'codex-cli:gpt-6-luna', 'agy-cli:gemini-3.8-flash', 'agy-cli:gemini-4-neon-high', 'google:gemini-3.1-pro-preview', 'stepfun:step-3.7-flash']) {
     assert.equal(isSelectableModel({ slug, available: true }), true)
   }
 })

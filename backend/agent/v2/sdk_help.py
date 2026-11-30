@@ -24,6 +24,26 @@ SDK_HELP: dict[str, SDKMethodHelp] = {
         group="video",
         is_async=True,
     ),
+    "split_audio": SDKMethodHelp(
+        name="split_audio",
+        signature="await stimma.split_audio(source, max_seconds=15) -> list[ToolResult]",
+        summary="Cut audio into ordered WAV chunks for video references or soundtrack editing.",
+        details="""Pass a workspace path or a library media ID. Set max_seconds to the planned
+clip length (1–15s). Use each chunk's timing to align it on the edit timeline.
+Each result has .path and .parameters with start_seconds and duration_seconds.
+The last chunk keeps the remaining samples, including a tail shorter than one second.
+
+For a reviewed video plan, save each chunk with await stimma.library.save(chunk),
+register its returned media_id as an asset, then reference that ID through
+input_audios in the corresponding H3 R2V clip. For a direct call, pass chunk.path.
+Match <Audio 1> to the first input_audios entry and reset tag numbering per clip.
+Round the generation request up to a 0.5s step (minimum 1s) for shorter tails,
+then cut the generated video to the desired duration on the 24 fps edit grid.
+For exact soundtrack playback, lay the original audio under the assembled video
+with stimma.ffmpeg. A reference guides H3's generated audio.""",
+        group="video",
+        is_async=True,
+    ),
     "video_plan": SDKMethodHelp(
         name="video_plan",
         signature="await stimma.video_plan(plan=None) -> dict | None",
@@ -35,7 +55,7 @@ Start preparation before clip references exist with this Python example:
 plan = await stimma.video_plan({"target_duration": 30, "assets": [{"name": "Opening keyframe", "media_id": None}], "clips": []})
 Fill exact clip tool_ids and reference media IDs as assets become available. Each clip uses only id, tool_id, duration, edit_duration, parameters; id can be a descriptive shot name.
 target_duration is the final edit duration; each generation duration is 1–15s in 0.5s increments. edit_duration is on the 24fps edit grid, cannot exceed the generated clip's frame-aligned duration, and all edit durations must sum to the target before launch. Clips may initially be empty and prompts incomplete.
-List ALL required assets/keyframes, using null for missing media. Bind exact immutable media IDs in every reference array. Use T2V for no references, I2V for one starting frame, R2V for multiple/semantic references. Keep Picture N tags in the input_images order. Prepare sound and transition prompts as part of each clip.
+List ALL required assets/keyframes, using null for missing media. Bind exact immutable media IDs in every reference array. Use T2V for no references, I2V for one starting frame, R2V for multiple/semantic references including audio conditioning. Keep Picture N tags in the input_images order. Use sdk_help("split_audio") to prepare per-clip audio. Prepare sound and transition prompts as part of each clip.
 Generate planned missing stills one at a time, reuse established references and show each result, then continue to the next asset. Ask permission/approval per image only when the user explicitly requests those checkpoints. When the complete asset set is ready, present it for one collective review via ask_user(video_review={"media_ids": [42, 43, 44]}), listing the exact pending asset versions. Only the user's explicit approve button records approval. Replacing a media ID requires a fresh review, which may be included in the next collective review. Assets already approved in this plan keep their approvals.
 When every asset and prompt is ready/reviewed, show the final plan and request ask_user(video_review={"start": true}); only the user's explicit launch button authorizes videos. Changes to the plan invalidate launch authorization. After approval: await stimma.generate_video_plan(). Do not use gather for this series.
 The returned plan includes pending preparation/review issues, clip_timing, approved_media_ids and outputs; these are read-only server fields, not setter arguments. To update a returned plan, pass only its target_duration/assets/clips. No arguments reads it. Project shot contracts remain authoritative and apply to one shot at a time.""",
@@ -339,7 +359,7 @@ _GROUP_LABELS = {
     "ai": "AI",
 }
 _GROUP_DESCRIPTIONS = {
-    "video": "visible settings, reviewed preparation, sequential generation",
+    "video": "visible settings, audio splitting, reviewed preparation, sequential generation",
     "core": "generated tools, parallel batches, progress, shared project paths",
     "display": "show, show_grid",
     "library": "search, browse, get, save, lineage, regeneration",
@@ -407,5 +427,5 @@ stimma quick reference (inside run_code / run_file):
     r = await <name_from_catalog>(prompt="a cat", width=1024)   # r.media_id, r.path, r.seed
   stimma.show(r, role="final") commits+displays produced results ("intermediate" = display only); asyncio.gather() for parallel batches.
   stimma.* also has: .library (search/get/save), .llm(), .show(), .detect_faces(),
-    await stimma.ffmpeg(...) / stimma.ffprobe(...) for workspace-jailed video/audio processing.
+    await stimma.split_audio(...) for audio chunks and stimma.ffmpeg(...) / stimma.ffprobe(...) for other media processing.
 NOT available in run_code (use as agent tools outside run_code): create_layout, bash, view_image, view_video, ask_user, browse_web, skill"""
