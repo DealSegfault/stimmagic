@@ -49,7 +49,8 @@ class AgyCLICompletion:
     reasoning_tokens: int = 0
 
 
-def _agy_executable() -> str:
+def find_agy_executable() -> Optional[str]:
+    """Return the installed Antigravity CLI without touching its credentials."""
     configured = os.environ.get("STIMMA_AGY_CLI", "").strip()
     candidates = [
         configured,
@@ -63,6 +64,13 @@ def _agy_executable() -> str:
     for candidate in candidates:
         if candidate and Path(candidate).is_file() and os.access(candidate, os.X_OK):
             return candidate
+    return None
+
+
+def _agy_executable() -> str:
+    executable = find_agy_executable()
+    if executable:
+        return executable
     raise AgyCLIError(
         "Antigravity CLI (agy) was not found. Install it or set STIMMA_AGY_CLI to its executable path."
     )

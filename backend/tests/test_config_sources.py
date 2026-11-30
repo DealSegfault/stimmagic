@@ -142,6 +142,36 @@ def test_agy_cli_registration_refreshes_the_catalog():
     assert len(existing["models"]) == len(models) == 23
 
 
+def test_agy_cli_auto_registers_when_executable_found():
+    config_data = {}
+    _inject_agy_cli_models(config_data, "/usr/local/bin/agy")
+
+    assert len(config_data["llm_providers"]) == 1
+    provider = config_data["llm_providers"][0]
+    assert provider["id"] == "agy-cli"
+    assert provider["kind"] == "agy_cli"
+    assert provider["base_url"] == "agy-cli://local"
+    assert provider["enabled"] is True
+    assert any(m["id"] == "agy-cli:gemini-4-hydrogen-high" for m in provider["models"])
+
+
+def test_agy_cli_registration_respects_deleted_provider():
+    existing = {"kind": "agy_cli", "deleted_at": "2026-08-26T00:00:00Z"}
+    config_data = {"llm_providers": [existing]}
+
+    _inject_agy_cli_models(config_data, "/usr/local/bin/agy")
+
+    assert config_data["llm_providers"] == [existing]
+
+
+def test_agy_cli_skipped_when_executable_missing():
+    config_data = {}
+
+    _inject_agy_cli_models(config_data, None)
+
+    assert config_data == {}
+
+
 def test_ollama_is_skipped_when_binary_is_missing():
     with patch("config.shutil.which", return_value=None), patch("config.urlopen") as urlopen:
         config_data = {}

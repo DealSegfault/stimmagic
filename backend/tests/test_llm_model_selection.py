@@ -1293,3 +1293,100 @@ async def test_models_available_reports_llm_configured(monkeypatch):
     )
     payload = await models_route.get_available_models()
     assert payload["llm_configured"] is True
+
+
+@pytest.mark.asyncio
+async def test_auto_prefers_agy_cli_hydrogen_high_when_available(monkeypatch):
+    import llm_resolver
+    from config import LLMProviderConfig, LLMProviderModelConfig, LLMReasoningConfig
+
+    codex_provider = LLMProviderConfig(
+        id="codex-cli",
+        kind="codex_cli",
+        name="Codex CLI · ChatGPT",
+        base_url="codex-cli://local",
+        models=[
+            LLMProviderModelConfig(
+                id="codex-cli:gpt-6.2-sol",
+                model_id="gpt-6.2-sol",
+                name="GPT-6.2 Sol · ChatGPT",
+                model_vendor="openai",
+                enabled=True,
+                supports_tools=True,
+                input_modalities=["text", "image"],
+                reasoning=LLMReasoningConfig(
+                    mode="optional",
+                    levels=["low", "medium", "high"],
+                    default="low",
+                    quick_task="low",
+                ),
+            ),
+            LLMProviderModelConfig(
+                id="codex-cli:gpt-6-luna",
+                model_id="gpt-6-luna",
+                name="GPT-6 Luna · ChatGPT",
+                model_vendor="openai",
+                enabled=True,
+                supports_tools=True,
+                input_modalities=["text", "image"],
+                reasoning=LLMReasoningConfig(
+                    mode="optional",
+                    levels=["low", "medium", "high"],
+                    default="low",
+                    quick_task="low",
+                ),
+            ),
+        ],
+    )
+    agy_provider = LLMProviderConfig(
+        id="agy-cli",
+        kind="agy_cli",
+        name="Antigravity · AGY CLI",
+        base_url="agy-cli://local",
+        models=[
+            LLMProviderModelConfig(
+                id="agy-cli:gemini-4-neon-high",
+                model_id="gemini-4-neon-high",
+                name="Gemini 4 Neon (High) · Antigravity",
+                model_vendor="gemini",
+                enabled=True,
+                supports_tools=True,
+                input_modalities=["text", "image"],
+                reasoning=LLMReasoningConfig(
+                    mode="none",
+                    levels=["off"],
+                    default="off",
+                    quick_task="off",
+                ),
+            ),
+            LLMProviderModelConfig(
+                id="agy-cli:gemini-4-hydrogen-high",
+                model_id="gemini-4-hydrogen-high",
+                name="Gemini 4 Hydrogen (High) · Antigravity",
+                model_vendor="gemini",
+                enabled=True,
+                supports_tools=True,
+                input_modalities=["text", "image"],
+                reasoning=LLMReasoningConfig(
+                    mode="none",
+                    levels=["off"],
+                    default="off",
+                    quick_task="off",
+                ),
+            ),
+        ],
+    )
+    settings = _stub_settings(llm_providers=[codex_provider, agy_provider])
+
+    async def no_cloud():
+        return False
+
+    monkeypatch.setattr(llm_resolver, "get_settings", lambda: settings)
+    monkeypatch.setattr(llm_resolver, "_cloud_is_available", no_cloud)
+    monkeypatch.setattr("privacy_lockdown.is_privacy_lockdown_enabled", lambda: False)
+
+    for role in ("chat", "flow", "tool_assistant", "quick_task"):
+        assert await llm_resolver.resolve_auto_slug(role) == "agy-cli:gemini-4-hydrogen-high"
+
+    monkeypatch.setattr("privacy_lockdown.is_privacy_lockdown_enabled", lambda: True)
+    assert await llm_resolver.resolve_auto_slug("chat") != "agy-cli:gemini-4-hydrogen-high"

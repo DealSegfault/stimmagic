@@ -137,15 +137,27 @@ def _inject_codex_cli_provider(config_data: dict, executable: Optional[str]) -> 
         model['reasoning_control_source'] = 'manual'
 
 
-def _inject_agy_cli_models(config_data: dict) -> None:
-    """Expose the `agy models` catalog on an existing Antigravity CLI provider."""
+def _inject_agy_cli_models(config_data: dict, executable: Optional[str] = None) -> None:
+    """Register Antigravity CLI when installed and refresh its `agy models` catalog."""
     providers = config_data.get('llm_providers', [])
     existing = next(
         (provider for provider in providers if provider.get('kind') == 'agy_cli'),
         None,
     )
-    if not existing or existing.get('deleted_at'):
+    if existing and existing.get('deleted_at'):
         return
+    if existing is None:
+        if not executable:
+            return
+        existing = {
+            'id': 'agy-cli',
+            'kind': 'agy_cli',
+            'name': 'Antigravity · AGY CLI',
+            'base_url': 'agy-cli://local',
+            'enabled': True,
+            'models': [],
+        }
+        config_data.setdefault('llm_providers', []).append(existing)
 
     models = existing.setdefault('models', [])
     models[:] = [model for model in models if not re.match(
@@ -1246,7 +1258,8 @@ class Settings(BaseSettings):
         # key is copied into Stimma's configuration.
         from codex_cli import find_codex_executable
         _inject_codex_cli_provider(config_data, find_codex_executable())
-        _inject_agy_cli_models(config_data)
+        from agy_cli import find_agy_executable
+        _inject_agy_cli_models(config_data, find_agy_executable())
         _inject_ollama_model(config_data)
         _inject_modal_gateway_provider(
             config_data,

@@ -570,12 +570,39 @@ async def ensure_catalog_cache() -> None:
         log.warning("failed to warm model catalog", error=str(e))
 
 
+DEFAULT_AGY_CLI_MODEL_ID = "gemini-4-hydrogen-high"
+
+
+def _default_agy_cli_slug(candidates: list[ModelCandidate]) -> Optional[str]:
+    """Return the Hydrogen High AGY CLI slug when an active AGY CLI provider exposes it."""
+    candidate_slugs = {c.slug for c in candidates if c.slug}
+    for provider in getattr(get_settings(), "llm_providers", []):
+        if (
+            getattr(provider, "deleted_at", None)
+            or not getattr(provider, "enabled", True)
+            or getattr(provider, "last_test_passed", None) is False
+            or getattr(provider, "kind", None) != "agy_cli"
+        ):
+            continue
+        for model in getattr(provider, "models", []) or []:
+            if (
+                getattr(model, "enabled", True)
+                and getattr(model, "model_id", None) == DEFAULT_AGY_CLI_MODEL_ID
+                and getattr(model, "id", None) in candidate_slugs
+            ):
+                return model.id
+    return None
+
+
 async def resolve_auto_slug(role: str) -> Optional[str]:
     """The concrete model `auto` means for a role on this install right now."""
     cloud_available = await _cloud_is_available()
     if cloud_available:
         await ensure_catalog_cache()
     candidates = auto_candidates(cloud_available=cloud_available)
+    agy_default = _default_agy_cli_slug(candidates)
+    if agy_default:
+        return agy_default
     return select_auto_model(candidates, _settings_role(role))
 
 
@@ -627,7 +654,7 @@ async def resolve_role_model_slug(
             # Nothing to switch to (legacy endpoint pair only) — leave the saved
             # selection alone and let the endpoint fallback handle it.
             return slug
-        return select_auto_model(candidates, _settings_role(role)) or slug
+        return _default_agy_cli_slug(candidates) or select_auto_model(candidates, _settings_role(role)) or slug
 
     if slug == "local":
         return slug
