@@ -1438,6 +1438,17 @@ class JsonRpcProvider(ToolProvider):
         if needs_setup:
             log.info("provider listed needs_setup tools (kept off the tool surface)", provider=self.provider_id, count=needs_setup)
 
+        vanilla_to_turbo = {
+            "minimax-h3-t2v": "minimax-h3-t2v-turbo",
+            "minimax-h3-i2v": "minimax-h3-i2v-turbo",
+            "minimax-h3-r2v": "minimax-h3-r2v-turbo",
+        }
+        present_ids = {t.id for t in validated_tools}
+        validated_tools = [
+            t for t in validated_tools
+            if vanilla_to_turbo.get(t.id) not in present_ids
+        ]
+
         rejected_count = len(tools_data) - len(validated_tools) - needs_setup
         if rejected_count > 0:
             log.warning(

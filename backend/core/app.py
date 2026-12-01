@@ -831,12 +831,15 @@ async def lifespan(app: FastAPI):
 
             # Cloud Repaint is a normal generation provider: the queue owns
             # persistence/lineage while this adapter only calls Modal.
-            from providers import ModalRepaintProvider
-            repaint_provider = ModalRepaintProvider()
-            await repaint_provider.connect()
-            await provider_registry.register(repaint_provider)
-            await backend_registry.register_backend(repaint_provider.provider_id, repaint_provider.max_concurrent)
-            log.info("modal repaint provider registered", gpu="L40S", gpu_memory_gb=48, routing="local-modal-bridge", configured=True)
+            if os.environ.get("REPAINT_MODAL_URL", "").strip() or os.environ.get("STIMMA_REPAINT_BRIDGE_URL", "").strip():
+                from providers import ModalRepaintProvider
+                repaint_provider = ModalRepaintProvider()
+                await repaint_provider.connect()
+                await provider_registry.register(repaint_provider)
+                await backend_registry.register_backend(repaint_provider.provider_id, repaint_provider.max_concurrent)
+                log.info("modal repaint provider registered", gpu="L40S", gpu_memory_gb=48, routing="local-modal-bridge", configured=True)
+            else:
+                log.info("modal repaint provider skipped (not configured)")
 
             # Antigravity Nano Banana Pro provider (source-locked inpaint and reference generation via AGY CLI)
             from providers import AntigravityImageProvider

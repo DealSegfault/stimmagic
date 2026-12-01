@@ -137,7 +137,11 @@ def _inject_codex_cli_provider(config_data: dict, executable: Optional[str]) -> 
         model['reasoning_control_source'] = 'manual'
 
 
-def _inject_agy_cli_models(config_data: dict, executable: Optional[str] = None) -> None:
+def _inject_agy_cli_models(
+    config_data: dict,
+    executable: Optional[str] = None,
+    available_model_ids: Optional[set[str]] = None,
+) -> None:
     """Register Antigravity CLI when installed and refresh its `agy models` catalog."""
     providers = config_data.get('llm_providers', [])
     existing = next(
@@ -181,6 +185,14 @@ def _inject_agy_cli_models(config_data: dict, executable: Optional[str] = None) 
         ('claude-opus-4-6-thinking', 'Claude Opus 4.6 (Thinking)', 'anthropic'),
         ('gpt-oss-120b-medium', 'GPT-OSS 120B (Medium)', 'openai'),
     ]
+    if available_model_ids:
+        allowed_ids = set(available_model_ids)
+        catalog = [entry for entry in catalog if entry[0] in allowed_ids]
+        catalog_labels = {label for _, label, _ in catalog}
+        models[:] = [
+            model for model in models
+            if model.get('model_id') in allowed_ids or model.get('model_id') in catalog_labels
+        ]
     provider_id = existing.get('id', 'agy-cli')
     for model_id, label, vendor in catalog:
         # Keep the published slug for the previously registered High variant.
@@ -1258,8 +1270,13 @@ class Settings(BaseSettings):
         # key is copied into Stimma's configuration.
         from codex_cli import find_codex_executable
         _inject_codex_cli_provider(config_data, find_codex_executable())
-        from agy_cli import find_agy_executable
-        _inject_agy_cli_models(config_data, find_agy_executable())
+        from agy_cli import find_agy_executable, list_agy_models
+        agy_executable = find_agy_executable()
+        _inject_agy_cli_models(
+            config_data,
+            agy_executable,
+            list_agy_models(agy_executable) if agy_executable else None,
+        )
         _inject_ollama_model(config_data)
         _inject_modal_gateway_provider(
             config_data,

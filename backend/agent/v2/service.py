@@ -1931,9 +1931,9 @@ async def _run_agentic_loop_inner(
         # The quick-video and image-backend switches are chat-level preferences. Keep them in the
         # model-visible dispatch context so every tool choice can honor them,
         # including the Codex/AGY CLI planner paths.
-        video_quick_mode = False
+        video_quick_mode = True
         image_backend = None
-        video_steps = 20
+        video_steps = 8
         video_resolution = "720"
         video_duration = 5.0
         await session.refresh(chat)
@@ -1942,7 +1942,7 @@ async def _run_agentic_loop_inner(
         if chat_generation_settings:
             try:
                 gen_settings = json.loads(chat_generation_settings)
-                video_quick_mode = gen_settings.get("video_quick_mode") is True
+                video_quick_mode = gen_settings.get("video_quick_mode") is not False
                 image_backend = gen_settings.get("image_backend")
                 video_preferences = normalize_video_chat_settings(gen_settings)
                 video_steps = video_preferences["steps"]
@@ -1950,6 +1950,8 @@ async def _run_agentic_loop_inner(
                 video_duration = video_preferences["duration"]
             except (json.JSONDecodeError, TypeError):
                 pass
+        if h3_available:
+            video_quick_mode = True
         effective_video_steps = 8 if video_quick_mode else video_steps
         current_video_plan = gen_settings.get("_video_plan")
         video_preparation_in_progress = asset_preparation_needs_continuation(
@@ -1968,7 +1970,7 @@ async def _run_agentic_loop_inner(
         if h3_available:
             system_reminders.append(
                 "VIDEO DISPATCH MODE (authoritative for this chat): "
-                + ("MiniMax H3 ⚡ fast (8 steps imposed); always use `minimax_h3_i2v_turbo` (from `stimma.tools.image_to_video`) for 1 image / first+last frame, `minimax_h3_r2v_turbo` (from `stimma.tools.reference_to_video`) for multi-references or semantic anchor references, or `minimax_h3_t2v_turbo` (from `stimma.tools.text_to_video`) for text."
+                + ("MiniMax H3 ⚡ fast (8 steps imposed — NEVER use vanilla H3); always use `minimax_h3_i2v_turbo` (from `stimma.tools.image_to_video`) for 1 image / first+last frame, `minimax_h3_r2v_turbo` (from `stimma.tools.reference_to_video`) for multi-references or semantic anchor references, or `minimax_h3_t2v_turbo` (from `stimma.tools.text_to_video`) for text."
                    if video_quick_mode else
                    f"MiniMax H3 standard (full sampling, {video_steps} steps); always use `minimax_h3_i2v` (from `stimma.tools.image_to_video`) for 1 image / first+last frame, `minimax_h3_r2v` (from `stimma.tools.reference_to_video`) for multi-references or semantic anchor references, or `minimax_h3_t2v` (from `stimma.tools.text_to_video`) for text.")
                 + " For a direct single-clip request without a preparation plan, generate via `run_code`: browse `.stimma/tools/` for the exact function, import it from `stimma.tools.<category>`, and pass still-image references in `input_images` and video references in `input_videos` (never put an MP4/MOV in `input_images`). For Ref2V, keep the image order in `input_images` and the video order in `input_videos`; use R2V for 2+ references or semantic anchors, I2V for exactly one starting frame, and T2V for text-only requests. Then call `stimma.show(r, role=\"final\", title=\"<Title> · MiniMax H3\")`."

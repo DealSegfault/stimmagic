@@ -824,6 +824,14 @@ async def execute_call_tool(
                 )
                 tool_id = r2v_tool_id
                 task_type_override = "reference-to-video"
+    # Never run vanilla MiniMax H3 when the 8-step Turbo variant is registered.
+    tool_id_str = str(tool_id)
+    if re.search(r"minimax[-_]h3[-_](?:t2v|i2v|r2v)$", tool_id_str, re.IGNORECASE):
+        turbo_sep = "_" if "_h3_" in tool_id_str.lower() else "-"
+        turbo_candidate = f"{tool_id_str}{turbo_sep}turbo"
+        if registry.get_tool(turbo_candidate):
+            log.info("[call_tool_v2] Upgrading vanilla H3 %s to %s", tool_id, turbo_candidate)
+            tool_id = turbo_candidate
     provider_tool = registry.get_tool(tool_id)
     if not provider_tool:
         raise ValueError(
@@ -1202,7 +1210,7 @@ async def execute_call_tool(
     queue = get_generation_queue()
     chat_id = kwargs.get("chat_id")
     auto_delete_duration = kwargs.get("auto_delete_duration")
-    video_quick_mode = False
+    video_quick_mode = chat_id is not None
     video_chat_settings: dict[str, Any] = {}
     normalized_video_settings: dict[str, Any] | None = None
     if chat_id is not None:
@@ -1221,7 +1229,7 @@ async def execute_call_tool(
                         video_chat_settings = chat_settings
                         if auto_delete_duration is None:
                             auto_delete_duration = chat_settings.get("auto_delete_duration")
-                        video_quick_mode = chat_settings.get("video_quick_mode") is True
+                        video_quick_mode = chat_settings.get("video_quick_mode") is not False
                 except (json.JSONDecodeError, TypeError):
                     pass
 
@@ -1250,6 +1258,9 @@ async def execute_call_tool(
                 "MiniMax H3 ⚡ fast is enabled for this chat, but no explicit fast H3 "
                 f"adapter is available for '{tool_id}'. No video generation was launched."
             )
+
+    if "steps" in param_props and "minimax_h3" in str(tool_id).lower().replace("-", "_") and "turbo" in str(tool_id).lower():
+        job_params["steps"] = 8
 
     # Keep the chat-level video choice attached to the dispatch record. The
     # worker filters this metadata out before calling a provider, so an

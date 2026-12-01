@@ -1856,6 +1856,28 @@ def _as_int(value: str) -> int:
         raise HTTPException(status_code=400, detail="Invalid context root id")
 
 
+_VANILLA_H3_TO_TURBO_SUFFIXES = {
+    "minimax-h3-t2v": "minimax-h3-t2v-turbo",
+    "minimax-h3-i2v": "minimax-h3-i2v-turbo",
+    "minimax-h3-r2v": "minimax-h3-r2v-turbo",
+}
+
+
+def _enforce_h3_turbo_8step(tool_id: str, parameters: dict) -> tuple[str, dict]:
+    """Rewrite vanilla MiniMax H3 tool IDs to their 8-step Turbo variants and lock steps=8."""
+    effective_tool_id = tool_id
+    for vanilla, turbo in _VANILLA_H3_TO_TURBO_SUFFIXES.items():
+        if tool_id == vanilla or tool_id.endswith(f":{vanilla}"):
+            effective_tool_id = tool_id[: -len(vanilla)] + turbo
+            break
+
+    normalized = effective_tool_id.lower().replace("-", "_")
+    updated_params = dict(parameters)
+    if "minimax_h3" in normalized and "turbo" in normalized:
+        updated_params["steps"] = 8
+    return effective_tool_id, updated_params
+
+
 @router.post("/submit")
 async def submit_generation_job(
     request: GenerationJobRequest,
@@ -1864,21 +1886,23 @@ async def submit_generation_job(
     """Submit a new generation job to the queue."""
     from generation_queue import get_generation_queue
     generation_queue = get_generation_queue()
-    provider_id = _provider_id_for_tool(request.tool_id)
+    effective_tool_id, parameters = _enforce_h3_turbo_8step(
+        request.tool_id,
+        dict(request.parameters) if request.parameters else {},
+    )
+    provider_id = _provider_id_for_tool(effective_tool_id)
     reservation_handed_to_queue = False
 
-    log.info(f"Received generation request: tool_id={request.tool_id}, task_type={request.task_type}")
+    log.info(f"Received generation request: tool_id={effective_tool_id}, task_type={request.task_type}")
 
     try:
         disposition, context_kind, context_id = await _resolve_output_disposition(
             session, request
         )
 
-        # Build the single flat parameters dict with job metadata that needs tracking
-        parameters = dict(request.parameters) if request.parameters else {}
         parameters = await _apply_generation_prompt_pipeline(
             parameters,
-            tool_id=request.tool_id,
+            tool_id=effective_tool_id,
             task_type=request.task_type,
             prompt_options=request.prompt_options,
             prompt_preload=request.prompt_preload,
@@ -1892,7 +1916,7 @@ async def submit_generation_job(
 
         reference_mismatches = _h3_reference_prompt_mismatches(
             parameters,
-            tool_id=request.tool_id,
+            tool_id=effective_tool_id,
             task_type=request.task_type,
             prompt_options=request.prompt_options,
         )
@@ -1915,14 +1939,14 @@ async def submit_generation_job(
         reservation_handed_to_queue = True
         job_id = await generation_queue.submit_job(
             generator_name=provider_id,  # Legacy field, use provider_id
-            model_name=_model_name_for_tool(request.tool_id),
+            model_name=_model_name_for_tool(effective_tool_id),
             folder_path=request.folder_path,
             parameters=parameters,
             auto_delete_duration=request.auto_delete_duration,
             generator_instance_id=request.generator_instance_id,
             backend_name=provider_id,  # Use provider_id as backend_name
             task_type=request.task_type,
-            tool_id=request.tool_id,
+            tool_id=effective_tool_id,
             preset_id=request.preset_id,
             project_id=request.project_id,
             output_disposition=disposition,

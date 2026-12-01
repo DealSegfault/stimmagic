@@ -72,7 +72,7 @@ def normalize_video_chat_settings(settings: Mapping[str, Any] | None) -> dict[st
     duration = round(duration * 2) / 2
 
     return {
-        "fast": settings.get("video_quick_mode") is True,
+        "fast": settings.get("video_quick_mode") is not False,
         "steps": steps,
         "resolution": resolution,
         "duration": duration,

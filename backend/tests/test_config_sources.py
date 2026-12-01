@@ -172,6 +172,31 @@ def test_agy_cli_skipped_when_executable_missing():
     assert config_data == {}
 
 
+def test_agy_cli_filters_catalog_to_live_agy_models():
+    config_data = {
+        "llm_providers": [{
+            "id": "agy-cli",
+            "kind": "agy_cli",
+            "models": [
+                {"id": "agy-cli:gemini-4-neon-high", "model_id": "gemini-4-neon-high"},
+                {"id": "agy-cli:gemini-4-hydrogen-high", "model_id": "gemini-4-hydrogen-high"},
+            ],
+        }]
+    }
+
+    _inject_agy_cli_models(
+        config_data,
+        "/usr/local/bin/agy",
+        available_model_ids={"gemini-4-hydrogen-high", "gemini-3.8-flash-high"},
+    )
+
+    models = config_data["llm_providers"][0]["models"]
+    assert {m["id"] for m in models} == {
+        "agy-cli:gemini-4-hydrogen-high",
+        "agy-cli:gemini-3.8-flash",
+    }
+
+
 def test_ollama_is_skipped_when_binary_is_missing():
     with patch("config.shutil.which", return_value=None), patch("config.urlopen") as urlopen:
         config_data = {}

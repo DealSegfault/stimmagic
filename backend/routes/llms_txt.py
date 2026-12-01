@@ -1,6 +1,8 @@
 """Dynamic public /llms.txt agent onboarding guide."""
 from __future__ import annotations
 
+import os
+
 from fastapi import APIRouter, Request
 from fastapi.responses import PlainTextResponse
 
@@ -120,14 +122,23 @@ async def _collect_llm_info() -> tuple[str | None, list[dict]]:
     return resolved_auto, providers_summary
 
 
+_VANILLA_H3_IDS = frozenset({"minimax-h3-t2v", "minimax-h3-i2v", "minimax-h3-r2v"})
+
+
 async def _collect_tools() -> list[dict]:
     """Return live registered tools ordered with generation providers first."""
     tools_out: list[dict] = []
+    repaint_configured = bool(
+        os.environ.get("REPAINT_MODAL_URL", "").strip()
+        or os.environ.get("STIMMA_REPAINT_BRIDGE_URL", "").strip()
+    )
     try:
         from providers import ProviderRegistry
 
         registry = ProviderRegistry.get_instance()
         for provider_id, provider in getattr(registry, "_providers", {}).items():
+            if provider_id == "modal-repaint" and not repaint_configured:
+                continue
             try:
                 tools = await provider.list_tools()
             except Exception as exc:  # noqa: BLE001
@@ -135,7 +146,7 @@ async def _collect_tools() -> list[dict]:
                 continue
             for tool in tools or []:
                 tool_id = getattr(tool, "id", "")
-                if not tool_id:
+                if not tool_id or tool_id in _VANILLA_H3_IDS:
                     continue
                 task_types = list(getattr(tool, "task_types", []) or [])
                 if not task_types and getattr(tool, "task_type", None):
@@ -230,9 +241,10 @@ def _render_llms_txt(
 
     lines.extend([
         "### MiniMax H3 Mode Selection Rules",
-        "- **0 reference images** (text only) -> `text-to-video` (`minimax-h3-t2v`)",
-        "- **1 reference image as fixed starting frame (00:00 lock)** -> `image-to-video` (`minimax-h3-i2v`) with `input_images=[media_id]`",
-        "- **>= 2 reference images (or 1 semantic identity/style anchor without locking frame 0)** -> `reference-to-video` (`minimax-h3-r2v`) with `input_images=[id1, id2, ...]` mapped in order to `<Picture 1>`, `<Picture 2>`, ...",
+        "- **ALWAYS use MiniMax H3 Turbo 8-step (`steps: 8`) — NEVER use vanilla MiniMax H3.**",
+        "- **0 reference images** (text only) -> `text-to-video` (`comfyui-modal-h3:minimax-h3-t2v-turbo`, `steps: 8`)",
+        "- **1 reference image as fixed starting frame (00:00 lock)** -> `image-to-video` (`comfyui-modal-h3:minimax-h3-i2v-turbo`, `steps: 8`) with `input_images=[media_id]`",
+        "- **>= 2 reference images (or 1 semantic identity/style anchor without locking frame 0)** -> `reference-to-video` (`comfyui-modal-h3:minimax-h3-r2v-turbo`, `steps: 8`) with `input_images=[id1, id2, ...]` mapped in order to `<Picture 1>`, `<Picture 2>`, ...",
         "- NEVER use `image-to-video` when >= 2 references are active.",
         "",
         "## Core REST Endpoints",
@@ -290,7 +302,7 @@ def _render_llms_txt(
         "",
         "# 3. Submit a generation job (fetch folder_path first via GET /api/generate/folder)",
         f"curl -sS -X POST -H 'X-Profile-ID: {default_profile}' -H 'Content-Type: application/json' \\",
-        "  -d '{\"tool_id\":\"comfyui-modal-h3:minimax-h3-t2v\",\"task_type\":\"text-to-video\",\"folder_path\":\"/tmp\",\"parameters\":{\"prompt\":\"Wide cinematic shot at dawn.\"}}' \\",
+        "  -d '{\"tool_id\":\"comfyui-modal-h3:minimax-h3-t2v-turbo\",\"task_type\":\"text-to-video\",\"folder_path\":\"/tmp\",\"parameters\":{\"prompt\":\"Wide cinematic shot at dawn.\",\"steps\":8}}' \\",
         f"  {base_url}/api/generate/submit",
         "",
         "# 4. Poll job & download output media",

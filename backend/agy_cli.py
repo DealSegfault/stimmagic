@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import uuid
 from dataclasses import dataclass, field
@@ -65,6 +66,36 @@ def find_agy_executable() -> Optional[str]:
         if candidate and Path(candidate).is_file() and os.access(candidate, os.X_OK):
             return candidate
     return None
+
+
+def list_agy_models(
+    executable: Optional[str] = None,
+    timeout: float = 10.0,
+) -> Optional[set[str]]:
+    """Return the model IDs currently exposed by `agy models`, or None on failure."""
+    exe = executable or find_agy_executable()
+    if not exe:
+        return None
+    try:
+        proc = subprocess.run(
+            [exe, "models"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except Exception:  # noqa: BLE001 — catalog filtering must never block startup
+        return None
+    if proc.returncode != 0:
+        return None
+    model_ids: set[str] = set()
+    for line in (proc.stdout or "").splitlines():
+        if "\t" not in line:
+            continue
+        model_id = line.split("\t", 1)[0].strip()
+        if model_id:
+            model_ids.add(model_id)
+    return model_ids or None
 
 
 def _agy_executable() -> str:

@@ -56,16 +56,38 @@ def llms_app(monkeypatch):
                     name="MiniMax H3 Reference to Video",
                     task_types=["reference-to-video"],
                     task_type="reference-to-video",
+                ),
+                SimpleNamespace(
+                    id="minimax-h3-r2v-turbo",
+                    name="MiniMax H3 Reference to Video ⚡",
+                    task_types=["reference-to-video"],
+                    task_type="reference-to-video",
+                ),
+            ]
+
+    class _FakeRepaintProvider:
+        async def list_tools(self):
+            return [
+                SimpleNamespace(
+                    id="flux-fill:inpaint-image",
+                    name="FLUX.1 Fill Repaint (cloud)",
+                    task_types=["inpaint-image"],
+                    task_type="inpaint-image",
                 )
             ]
 
     fake_provider_registry = SimpleNamespace(
-        _providers={"comfyui-modal-h3": _FakeProvider()}
+        _providers={
+            "comfyui-modal-h3": _FakeProvider(),
+            "modal-repaint": _FakeRepaintProvider(),
+        }
     )
 
     async def fake_resolve_auto_slug(_role: str) -> str:
         return "agy-cli:gemini-4-hydrogen-high"
 
+    monkeypatch.delenv("REPAINT_MODAL_URL", raising=False)
+    monkeypatch.delenv("STIMMA_REPAINT_BRIDGE_URL", raising=False)
     monkeypatch.setattr(llms_txt, "get_database_registry", lambda: fake_registry)
     monkeypatch.setattr(llms_txt, "get_settings", lambda: fake_settings)
     monkeypatch.setattr("core.middleware.get_database_registry", lambda: fake_registry)
@@ -104,8 +126,43 @@ async def test_llms_txt_and_alias_are_public_and_accurate(llms_app):
     assert "/secret/path/stimma_v1.db" not in body
     assert "super-secret-key" not in body
     assert "agy-cli:gemini-4-hydrogen-high" in body
-    assert "comfyui-modal-h3:minimax-h3-r2v" in body
+    assert "comfyui-modal-h3:minimax-h3-r2v-turbo" in body
+    assert "`comfyui-modal-h3:minimax-h3-r2v`" not in body
+    assert "flux-fill" not in body
+    assert "steps: 8" in body
     assert "/api/generate/submit" in body
     assert "/api/models/available" in body
     assert "/api/tools/providers/tools" in body
     assert "/api/chats" in body
+
+
+def test_enforce_h3_turbo_8step_rewrites_vanilla_and_locks_steps():
+    from routes.generation import _enforce_h3_turbo_8step
+
+    tool_id, params = _enforce_h3_turbo_8step(
+        "comfyui-modal-h3:minimax-h3-r2v", {"prompt": "test", "steps": 20}
+    )
+    assert tool_id == "comfyui-modal-h3:minimax-h3-r2v-turbo"
+    assert params["steps"] == 8
+
+    tool_id2, params2 = _enforce_h3_turbo_8step(
+        "comfyui-modal-h3:minimax-h3-t2v-turbo", {"prompt": "test", "steps": 25}
+    )
+    assert tool_id2 == "comfyui-modal-h3:minimax-h3-t2v-turbo"
+    assert params2["steps"] == 8
+
+
+def test_jsonrpc_provider_suppresses_vanilla_h3_when_turbo_exists():
+    from providers.jsonrpc import JsonRpcProvider, StdioProviderConfig
+
+    provider = JsonRpcProvider(StdioProviderConfig(id="comfyui-modal-h3", command="noop"))
+    video_params = {"type": "object", "properties": {"prompt": {"type": "string"}}}
+    assets_out = {"type": "object", "properties": {"assets": {"type": "array"}}}
+    rmbg_params = {"type": "object", "properties": {"input_images": {"type": "array"}}}
+    raw_tools = [
+        {"id": "minimax-h3-t2v", "name": "Vanilla T2V", "task_types": ["text-to-video"], "parameter_schema": video_params, "output_schema": assets_out},
+        {"id": "minimax-h3-t2v-turbo", "name": "Turbo T2V", "task_types": ["text-to-video"], "parameter_schema": video_params, "output_schema": assets_out},
+        {"id": "rmbg-2.0", "name": "RMBG", "task_types": ["remove-background"], "parameter_schema": rmbg_params, "output_schema": assets_out},
+    ]
+    parsed = provider._parse_and_validate_tools(raw_tools)
+    assert [t.id for t in parsed] == ["minimax-h3-t2v-turbo", "rmbg-2.0"]
