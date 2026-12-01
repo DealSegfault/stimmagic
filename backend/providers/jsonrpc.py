@@ -1438,6 +1438,16 @@ class JsonRpcProvider(ToolProvider):
         if needs_setup:
             log.info("provider listed needs_setup tools (kept off the tool surface)", provider=self.provider_id, count=needs_setup)
 
+        modal_h3_allowed = frozenset({
+            "minimax-h3-t2v-turbo",
+            "minimax-h3-i2v-turbo",
+            "minimax-h3-r2v-turbo",
+            "minimax-music3-t2a",
+            "rmbg-2.0",
+        })
+        if self.provider_id == "comfyui-modal-h3":
+            validated_tools = [t for t in validated_tools if t.id in modal_h3_allowed]
+
         vanilla_to_turbo = {
             "minimax-h3-t2v": "minimax-h3-t2v-turbo",
             "minimax-h3-i2v": "minimax-h3-i2v-turbo",

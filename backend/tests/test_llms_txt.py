@@ -162,6 +162,7 @@ def test_jsonrpc_provider_suppresses_vanilla_h3_when_turbo_exists():
     raw_tools = [
         {"id": "minimax-h3-t2v", "name": "Vanilla T2V", "task_types": ["text-to-video"], "parameter_schema": video_params, "output_schema": assets_out},
         {"id": "minimax-h3-t2v-turbo", "name": "Turbo T2V", "task_types": ["text-to-video"], "parameter_schema": video_params, "output_schema": assets_out},
+        {"id": "flux2-dev", "name": "Flux.2 Dev", "task_types": ["text-to-image"], "parameter_schema": video_params, "output_schema": assets_out},
         {"id": "rmbg-2.0", "name": "RMBG", "task_types": ["remove-background"], "parameter_schema": rmbg_params, "output_schema": assets_out},
     ]
     parsed = provider._parse_and_validate_tools(raw_tools)
