@@ -121,7 +121,9 @@ def _is_gateway_process(command: str) -> bool:
             "/bin/start-gateway.sh",
             "/infra/bin/start-gateway.sh",
         )
-    ) or ("main.py --cpu" in command and "--port 8188" in command)
+    ) or "/infra/standalone_stp.py" in command or (
+        "main.py --cpu" in command and "--port 8188" in command
+    )
 
 
 def _kill_orphan_gateway_processes() -> None:

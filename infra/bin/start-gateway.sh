@@ -4,6 +4,11 @@ set -eu
 INFRA_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RUNTIME_ROOT="${STIMMA_RUNTIME_DIR:-$INFRA_ROOT/.runtime}"
 COMFY_ROOT="$RUNTIME_ROOT/ComfyUI"
+STP_RUNTIME="${STIMMA_STP_RUNTIME:-comfyui}"
+case "$STP_RUNTIME" in
+  comfyui|standalone) ;;
+  *) echo "STIMMA_STP_RUNTIME doit être comfyui ou standalone." >&2; exit 1 ;;
+esac
 TOKEN_FILE="${MODAL_PROXY_TOKEN_FILE:-$HOME/.config/adp-comfy/modal-proxy-token.json}"
 ACCOUNTS_FILE="${MODAL_ROUTER_ACCOUNTS_FILE:-$HOME/.config/adp-comfy/modal-router.accounts.json}"
 BRIDGE_MANIFEST="${MODAL_ROUTER_BRIDGES_FILE:-$HOME/.config/adp-comfy/modal-router.bridges.json}"
@@ -148,6 +153,14 @@ start_bridges() {
 }
 
 start_comfy() {
+  if [ "$STP_RUNTIME" = "standalone" ]; then
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] Démarrage STP autonome (port 8188)..."
+    PYTHONPATH="$COMFY_ROOT:$COMFY_ROOT/custom_nodes/ComfyUI-Stimma${PYTHONPATH:+:$PYTHONPATH}" \
+      "$COMFY_ROOT/.venv/bin/python" "$INFRA_ROOT/standalone_stp.py" \
+      >>"$INFRA_ROOT/logs/comfyui.log" 2>&1 &
+    COMFY_PID=$!
+    return
+  fi
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] Démarrage ComfyUI local STP (port 8188)..."
   PYTHON_EXE="$COMFY_ROOT/.venv/bin/python"
   if [ ! -x "$PYTHON_EXE" ]; then

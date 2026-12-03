@@ -169,11 +169,6 @@ def setup_stp_server():
         app._client_max_size = _STP_MAX_UPLOAD
         logger.info(f"Increased ComfyUI body size limit: {old_limit} -> {_STP_MAX_UPLOAD} bytes")
 
-    from .transport import ComfyUITransport
-    from stimma_tools_protocol.assets import LocalAssetServer
-
-    config = load_config()
-
     # NOTE: we deliberately do NOT touch ComfyUI's global preview settings.
     # `preview_method` is sent per-prompt in extra_data (ComfyUI's executor
     # applies it per execution), and the preview resolution is overridden
@@ -201,9 +196,6 @@ def setup_stp_server():
         sync_bundled_workflows()
     except Exception as e:
         logger.warning(f"Failed to sync bundled workflows: {e}")
-
-    # Create transport — adds /stp-v1 WebSocket route to ComfyUI's app
-    transport = ComfyUITransport(app)
 
     # Clean up stale asset temp dirs from previous sessions
     for old_dir in glob.glob(os.path.join(tempfile.gettempdir(), "stimma-provider-assets-*")):
@@ -253,17 +245,28 @@ def setup_stp_server():
     except Exception as e:
         logger.warning(f"Stale artifact sweep failed: {e}")
 
-    # Create asset server and add routes to ComfyUI's app
+    install_stp_routes(app, load_config())
+
+
+def install_stp_routes(app, config: Config) -> None:
+    """Register STP on an aiohttp app and shut down the provider with it."""
+    from .transport import ComfyUITransport
+    from stimma_tools_protocol.assets import LocalAssetServer
+
+    transport = ComfyUITransport(app)
     asset_server = LocalAssetServer()
     transport.add_routes(asset_server.get_aiohttp_routes("/stp-v1/assets"))
 
-    logger.info("STP routes added to ComfyUI server")
+    async def provider_lifecycle(_app):
+        task = asyncio.create_task(_run_provider(config, transport, asset_server))
+        try:
+            yield
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
-    # Schedule provider startup after the HTTP server is running
-    async def _on_startup(app):
-        asyncio.create_task(_run_provider(config, transport, asset_server))
-
-    app.on_startup.append(_on_startup)
+    app.cleanup_ctx.append(provider_lifecycle)
+    logger.info("STP routes added")
 
 
 async def _run_provider(config: Config, transport, asset_server):
@@ -293,7 +296,7 @@ async def _run_provider(config: Config, transport, asset_server):
 
     try:
         await provider.start(asset_manager=asset_server)
-        logger.info("STP provider running on ComfyUI's server")
+        logger.info("STP provider running")
         await provider.run()
     except asyncio.CancelledError:
         pass

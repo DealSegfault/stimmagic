@@ -40,6 +40,14 @@ graph LR
 
 ---
 
+Sur un hôte qui délègue ses workflows à Modal, lancer la passerelle avec
+`STIMMA_STP_RUNTIME=standalone` conserve le WebSocket STP local et le proxy
+Modal sans lancer le moteur ComfyUI local. Ce mode utilise les répertoires
+de workflows et la configuration du plugin installés par le bootstrap.
+Les exécutions et la découverte des nœuds passent par les adresses de
+ComfyUI configurées dans le plugin, ou par le bridge Modal sur le port 8190
+par défaut. Garder le mode comfyui pour les workflows exécutés sur cet hôte.
+
 ## 2. Prérequis (Clés & Tokens GPU)
 
 MiniMax H3 vidéo requiert uniquement les identifiants Modal. Un compte
